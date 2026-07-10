@@ -1,0 +1,68 @@
+name: Pages
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run tests with HTML + coverage reports
+        continue-on-error: true
+        run: |
+          mkdir -p public
+          pytest --cov=liquidex --cov-report=html:public/coverage \
+            --html=public/report.html --self-contained-html
+
+      - name: Build index page
+        run: |
+          cat > public/index.html <<EOF
+          <!doctype html>
+          <html>
+          <head><title>Liquidex CI Reports</title></head>
+          <body>
+            <h1>Liquidex — Phase 0 CI Reports</h1>
+            <p>Commit ${{ github.sha }} — built $(date -u +"%Y-%m-%d %H:%M UTC")</p>
+            <ul>
+              <li><a href="report.html">Test report</a></li>
+              <li><a href="coverage/index.html">Coverage report</a></li>
+            </ul>
+          </body>
+          </html>
+          EOF
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
