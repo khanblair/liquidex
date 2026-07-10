@@ -13,3 +13,4 @@ public/
 dist/
 build/
 .DS_Store
+.env
