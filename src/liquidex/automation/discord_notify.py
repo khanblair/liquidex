@@ -23,8 +23,16 @@ class DiscordNotifyError(RuntimeError):
 
 
 def _default_post(url: str, payload: bytes) -> None:
+    # Discord's webhook endpoint 403s requests with no (or Python's default) User-Agent --
+    # confirmed against the real API: a bare `Python-urllib/3.x` UA is rejected outright.
     request = urllib.request.Request(
-        url, data=payload, headers={"Content-Type": "application/json"}, method="POST"
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "Liquidex-LiveScan/1.0 (+https://github.com/khanblair/liquidex)",
+        },
+        method="POST",
     )
     try:
         with urllib.request.urlopen(request, timeout=10):

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import urllib.request
 from datetime import datetime
 
 import pytest
 
+import liquidex.automation.discord_notify as discord_notify
 from liquidex.automation.discord_notify import (
     DiscordNotifyError,
     format_error_message,
@@ -67,6 +69,32 @@ def test_notify_discord_posts_json_content_via_injected_poster():
     url, body = calls[0]
     assert url == "https://discord.example/webhook"
     assert body == {"content": "hello world"}
+
+
+def test_default_post_sets_a_non_default_user_agent(monkeypatch):
+    """Discord's webhook endpoint 403s requests carrying Python's default urllib
+    User-Agent (confirmed against the live API) -- this must never regress silently."""
+    captured_requests = []
+
+    class _FakeResponse:
+        def __enter__(self) -> _FakeResponse:
+            return self
+
+        def __exit__(self, *exc_info: object) -> None:
+            return None
+
+    def fake_urlopen(request: urllib.request.Request, timeout: int = 10) -> _FakeResponse:
+        captured_requests.append(request)
+        return _FakeResponse()
+
+    monkeypatch.setattr(discord_notify.urllib.request, "urlopen", fake_urlopen)
+
+    discord_notify._default_post("https://discord.example/webhook", b'{"content": "hi"}')
+
+    assert len(captured_requests) == 1
+    user_agent = captured_requests[0].get_header("User-agent")
+    assert user_agent is not None
+    assert "python-urllib" not in user_agent.lower()
 
 
 def test_notify_discord_propagates_poster_errors():
