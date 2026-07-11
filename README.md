@@ -10,15 +10,31 @@ for the CRT reference framework this engine implements.
 > This is a research/software project, not financial advice. See the disclaimers in the docs
 > above.
 
-## Status: Phase 0
+## Status: Phases 0-4 complete
 
-This repository currently implements **Phase 0** of the roadmap: a deterministic, pure-Python,
-fully unit-tested CRT rule engine — no AI, no live data, no order execution. See
-[`docs/specs/2026-07-10-phase0-rule-engine-design.md`](docs/specs/2026-07-10-phase0-rule-engine-design.md)
-for the design and its explicit Phase-0 simplifications.
+This repository implements Phases 0-4 of the roadmap in
+[`docs/liquidex_project_document.md`](docs/liquidex_project_document.md) Section 8:
 
-Interfaces for later phases (backtesting, DeepSeek grading, journaling) are scaffolded under
-`src/liquidex/{backtest,grading,journal}/` but not implemented yet.
+- **Phase 0** — `src/liquidex/`: a deterministic, pure-Python, fully unit-tested CRT rule
+  engine (`engine.py`) — no AI, no live data, no order execution. See
+  [`docs/specs/2026-07-10-phase0-rule-engine-design.md`](docs/specs/2026-07-10-phase0-rule-engine-design.md)
+  for the design and its explicit simplifications.
+- **Phase 1** — `src/liquidex/backtest/`: a historical replay engine over synthetic or
+  CSV-loaded candles, with injectable POI/swing-point oracles (real detection is out of
+  scope; see the module docstrings).
+- **Phase 2** — `src/liquidex/grading/`: `DeepSeekAnalyst`, the confluence-grading layer,
+  calling the DeepSeek API per the project doc's Section 12.1 prompt/schema.
+- **Phase 3** — `src/liquidex/journal/`: `SqliteJournalStore` for lossless trade logging, and
+  `DeepSeekReviewer`, the reflection layer that mines a journal sample and proposes (never
+  auto-applies) ruleset changes.
+- **Phase 4** — `src/liquidex/paper_trading/`: a simulated trading session wiring Phases 1-3
+  together behind a pluggable human `ApprovalGate` (CLI prompt or grade-based auto-approve).
+
+**Not yet built**: Phase 5 (controlled live capital deployment) — the next and final phase on
+the original roadmap.
+
+DeepSeek-backed tests (`grading`/`journal` live tests) are skip-gated on a `DEEPSEEK_API_KEY`
+environment variable and only run when one is present; see `.env.example`.
 
 ## Development
 
@@ -28,7 +44,7 @@ pip install -e ".[dev]"
 
 ruff check .
 mypy src
-pytest --cov=liquidex
+pytest --cov=liquidex          # DeepSeek live tests skip without DEEPSEEK_API_KEY
 ```
 
 ## CI / Reports
