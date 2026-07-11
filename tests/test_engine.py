@@ -145,3 +145,37 @@ def test_build_candidate_setup_before_shift_confirmed_raises(make_candle):
     _seed_reference(engine, make_candle)
     with pytest.raises(RuntimeError):
         engine.build_candidate_setup(stop_buffer=0.5)
+
+
+def _reach_ltf_shift_confirmed(engine, make_candle):
+    _seed_reference(engine, make_candle)
+    engine.on_htf_candle(make_candle(100, 101, 97, 99.5, minutes=4), has_poi_tap=True)
+    engine.on_htf_candle(make_candle(99.5, 102, 98.5, 101.5, minutes=5), has_poi_tap=True)
+    engine.on_ltf_candle(make_candle(100, 100.5, 99.5, 100.2, minutes=6), swing_level=101, atr=2)
+    engine.on_ltf_candle(make_candle(100.2, 103.2, 100.0, 103.0, minutes=7), swing_level=101, atr=2)
+    engine.on_ltf_candle(make_candle(103.0, 103.5, 101.5, 103.2, minutes=8), swing_level=101, atr=2)
+    assert engine.state is EngineState.LTF_SHIFT_CONFIRMED
+
+
+def test_build_candidate_setup_defaults_permissive_for_in_killzone(make_candle):
+    """Default behavior (no ``in_killzone`` passed) must stay unchanged for every caller
+    that doesn't care about I-4 -- this is what keeps every other existing test green."""
+    engine = CRTEngine(atr_period=3)
+    _reach_ltf_shift_confirmed(engine, make_candle)
+
+    setup = engine.build_candidate_setup(stop_buffer=0.5)
+
+    assert setup is not None
+    assert setup.direction is Direction.LONG
+
+
+def test_i4_outside_killzone_voids_and_resets(make_candle):
+    engine = CRTEngine(atr_period=3)
+    _reach_ltf_shift_confirmed(engine, make_candle)
+
+    setup = engine.build_candidate_setup(stop_buffer=0.5, in_killzone=False)
+
+    assert setup is None
+    assert engine.last_void_reason == "I-4"
+    assert engine.state is EngineState.RANGE_INIT
+    assert engine.reference is None

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from datetime import datetime
@@ -23,16 +24,27 @@ class TwelveDataError(RuntimeError):
 
 
 def _default_fetch(url: str) -> str:
-    with urllib.request.urlopen(url, timeout=10) as response:
-        body: bytes = response.read()
-    return body.decode("utf-8")
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            body: bytes = response.read()
+        return body.decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        raise TwelveDataError(
+            f"Twelve Data request returned HTTP {exc.code}: {exc.reason}"
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise TwelveDataError(f"Twelve Data request failed: {exc.reason}") from exc
 
 
 def _parse_datetime(raw: str) -> datetime:
     try:
         return datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
     except ValueError:
+        pass
+    try:
         return datetime.strptime(raw, "%Y-%m-%d")
+    except ValueError as exc:
+        raise TwelveDataError(f"Twelve Data returned an unparseable timestamp: {raw!r}") from exc
 
 
 def _parse_value(value: dict[str, Any]) -> Candle:

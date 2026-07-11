@@ -12,6 +12,7 @@ from typing import Any
 from liquidex.backtest.engine import run_backtest
 from liquidex.grading.analyst import Analyst, SetupGrading
 from liquidex.journal.store import JournalEntry, JournalStore, TradeOutcome
+from liquidex.killzones import determine_session, to_new_york_time
 from liquidex.models import Candle
 from liquidex.paper_trading.approval import ApprovalGate
 from liquidex.paper_trading.outcome import simulate_outcome
@@ -26,17 +27,34 @@ def run_paper_trading_session(
     journal: JournalStore,
     approval_gate: ApprovalGate,
     analyst: Analyst | None = None,
+    symbol: str | None = None,
     backtest_kwargs: dict[str, Any] | None = None,
 ) -> list[JournalEntry]:
     result = run_backtest(htf_candles, ltf_candles, **(backtest_kwargs or {}))
 
     entries: list[JournalEntry] = []
     for setup in result.setups:
-        grading: SetupGrading | None = analyst.grade(setup) if analyst is not None else None
+        # Grading and outcome simulation are guarded independently so one setup's failure
+        # degrades to an ungraded/untaken log entry instead of aborting the whole session
+        # and losing every remaining setup -- per doc Section 4.6's "every setup, taken or
+        # not, is logged" invariant, a failure must never mean "not logged at all."
+        grading: SetupGrading | None = None
+        try:
+            if analyst is not None:
+                session = determine_session(to_new_york_time(setup.sweep.swept_at))
+                grading = analyst.grade(
+                    setup,
+                    symbol=symbol,
+                    killzone_session=session.name if session is not None else None,
+                )
+        except Exception:
+            grading = None
 
-        if approval_gate(setup, grading):
-            outcome = simulate_outcome(setup, ltf_candles)
-        else:
+        outcome = _UNTAKEN
+        try:
+            if approval_gate(setup, grading):
+                outcome = simulate_outcome(setup, ltf_candles)
+        except Exception:
             outcome = _UNTAKEN
 
         entry = JournalEntry(

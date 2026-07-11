@@ -30,8 +30,25 @@ from liquidex.models import CandidateSetup, Candle, Direction, EngineState
 
 POIOracle = Callable[[Candle, Sequence[Candle]], bool]
 SwingOracle = Callable[[Sequence[Candle], Direction], float]
+KillzoneOracle = Callable[[Candle], bool]
 
 _DEFAULT_LTF_HORIZON = timedelta(hours=1)
+
+
+def default_killzone_oracle() -> KillzoneOracle:
+    """Permissive default for I-4 (guide Section 6): treats every candle as inside an
+    authorized killzone, preserving existing behavior for callers that don't supply one.
+
+    A caller that wants I-4 actually enforced passes an oracle built on
+    ``killzones.is_in_any_killzone(killzones.to_new_york_time(candle.open_time))`` -- real
+    session-timing detection is out of scope for the backtester itself, same as
+    ``default_poi_oracle`` being a proxy rather than real POI detection.
+    """
+
+    def _oracle(candle: Candle) -> bool:
+        return True
+
+    return _oracle
 
 
 def default_poi_oracle(lookback: int = 20) -> POIOracle:
@@ -99,6 +116,7 @@ class Backtester:
         engine_kwargs: dict[str, Any] | None = None,
         poi_oracle: POIOracle | None = None,
         swing_oracle: SwingOracle | None = None,
+        killzone_oracle: KillzoneOracle | None = None,
         poi_lookback: int = 20,
         swing_lookback: int = 5,
         ltf_horizon: timedelta = _DEFAULT_LTF_HORIZON,
@@ -113,6 +131,9 @@ class Backtester:
         )
         self._swing_oracle = (
             swing_oracle if swing_oracle is not None else default_swing_oracle(swing_lookback)
+        )
+        self._killzone_oracle = (
+            killzone_oracle if killzone_oracle is not None else default_killzone_oracle()
         )
         self._ltf_horizon = ltf_horizon
         self._ltf_atr_period = ltf_atr_period
@@ -163,8 +184,14 @@ class Backtester:
             self._engine.on_ltf_candle(candle, swing_level=swing_level, atr=atr)
 
             if self._engine.state is EngineState.LTF_SHIFT_CONFIRMED:
+                assert self._engine.structure_shift is not None
+                in_killzone = self._killzone_oracle(
+                    self._engine.structure_shift.displacement_candle
+                )
                 return self._engine.build_candidate_setup(
-                    stop_buffer=self._stop_buffer, entry_method=self._entry_method
+                    stop_buffer=self._stop_buffer,
+                    entry_method=self._entry_method,
+                    in_killzone=in_killzone,
                 )
             if self._engine.state is not EngineState.TRAP_CONFIRMED:
                 return None
@@ -176,14 +203,19 @@ class Backtester:
         self._engine.reset()
         return None
 
-    def _resolve_ltf_atr(self, candle: Candle, ltf_candles: Sequence[Candle]) -> float:
+    def _resolve_ltf_atr(self, candle: Candle, ltf_candles: Sequence[Candle]) -> float | None:
+        """Returns ``None`` when there isn't enough trailing history to compute a real ATR,
+        rather than a ``0.0`` placeholder -- a ``0.0`` ATR trivially passes
+        ``detect_structure_shift``'s displacement-quality check (any nonzero body clears
+        it), silently disabling the gate instead of withholding the setup until real
+        history accumulates. ``detect_structure_shift`` withholds on ``None`` itself."""
         if self._fixed_ltf_atr is not None:
             return self._fixed_ltf_atr
 
         trailing = [c for c in ltf_candles if c.open_time <= candle.open_time]
         trailing = trailing[-(self._ltf_atr_period + 1) :]
         if len(trailing) < self._ltf_atr_period + 1:
-            return 0.0
+            return None
         return average_true_range(trailing, self._ltf_atr_period)
 
 
@@ -194,6 +226,7 @@ def run_backtest(
     engine_kwargs: dict[str, Any] | None = None,
     poi_oracle: POIOracle | None = None,
     swing_oracle: SwingOracle | None = None,
+    killzone_oracle: KillzoneOracle | None = None,
     poi_lookback: int = 20,
     swing_lookback: int = 5,
     ltf_horizon: timedelta = _DEFAULT_LTF_HORIZON,
@@ -207,6 +240,7 @@ def run_backtest(
         engine_kwargs=engine_kwargs,
         poi_oracle=poi_oracle,
         swing_oracle=swing_oracle,
+        killzone_oracle=killzone_oracle,
         poi_lookback=poi_lookback,
         swing_lookback=swing_lookback,
         ltf_horizon=ltf_horizon,

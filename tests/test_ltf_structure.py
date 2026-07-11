@@ -19,6 +19,21 @@ def test_detects_bullish_structure_shift_with_fvg(make_candle):
     assert shift.fvg_high == 101.5  # candle_after.low
 
 
+def test_no_shift_when_atr_is_none_regardless_of_displacement_quality(make_candle):
+    """``atr=None`` (insufficient trailing history) must always withhold, even for a
+    displacement candle that would otherwise clearly pass -- a wide-bodied, clean-FVG
+    candle must not be trivially accepted just because ATR couldn't be computed yet."""
+    candle_before = make_candle(100, 100.5, 99.5, 100.2, minutes=0)
+    displacement = make_candle(100.2, 103.2, 100.0, 103.0, minutes=1)  # body=2.8, clean FVG
+    candle_after = make_candle(103.0, 103.5, 101.5, 103.2, minutes=2)
+
+    shift = detect_structure_shift(
+        candle_before, displacement, candle_after,
+        direction=Direction.LONG, swing_level=101, atr=None, displacement_multiplier=1.0,
+    )
+    assert shift is None
+
+
 def test_no_shift_when_structure_not_broken(make_candle):
     candle_before = make_candle(100, 100.5, 99.5, 100.2, minutes=0)
     displacement = make_candle(100.2, 100.9, 100.0, 100.8, minutes=1)  # closes below swing_level

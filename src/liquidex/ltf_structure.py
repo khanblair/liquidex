@@ -18,9 +18,16 @@ def detect_structure_shift(
     candle_after: Candle,
     direction: Direction,
     swing_level: float,
-    atr: float,
+    atr: float | None,
     displacement_multiplier: float = 1.0,
 ) -> StructureShift | None:
+    """``atr=None`` means the caller has insufficient trailing history to compute a real
+    ATR (see ``Backtester._resolve_ltf_atr``) -- this always withholds (returns ``None``)
+    rather than treating a missing ATR as a trivially-passing displacement, which would
+    silently disable the displacement-quality gate instead of just waiting for more data."""
+    if atr is None:
+        return None
+
     broke_structure = (
         displacement_candle.close > swing_level
         if direction is Direction.LONG

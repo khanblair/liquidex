@@ -79,7 +79,7 @@ class CRTEngine:
         if self.state is EngineState.TRAP_CONFIRMED and retested_sweep_extreme(self.sweep, candle):
             self._void("I-3")
 
-    def on_ltf_candle(self, candle: Candle, *, swing_level: float, atr: float) -> None:
+    def on_ltf_candle(self, candle: Candle, *, swing_level: float, atr: float | None) -> None:
         if self.state is not EngineState.TRAP_CONFIRMED:
             self._ltf_buffer.clear()
             return
@@ -119,17 +119,30 @@ class CRTEngine:
         leg_start: float | None = None,
         leg_end: float | None = None,
         ob_open: float | None = None,
-    ) -> CandidateSetup:
+        in_killzone: bool = True,
+    ) -> CandidateSetup | None:
         """Finalize State 4 into a mechanically valid, gradeable setup.
 
         Requires ``state is EngineState.LTF_SHIFT_CONFIRMED``. Resets the engine back to
         RANGE_INIT afterwards so it can look for the next reference range.
+
+        ``in_killzone`` is I-4's caller-supplied signal (guide Section 6: "setup forms
+        outside authorized session windows -> invalid"), mirroring how ``has_poi_tap`` is
+        supplied to ``on_htf_candle`` rather than computed here -- ``CRTEngine`` has no
+        timezone/session knowledge of its own. Defaults to ``True`` (permissive) so callers
+        that don't care about session timing see unchanged behavior; pass the real result of
+        ``killzones.is_in_any_killzone(killzones.to_new_york_time(...))`` to enforce it.
+        Returns ``None`` (voided as ``"I-4"``, see ``last_void_reason``) when ``False``.
         """
         if self.state is not EngineState.LTF_SHIFT_CONFIRMED:
             raise RuntimeError("build_candidate_setup called before LTF shift confirmed")
         assert self.reference is not None
         assert self.sweep is not None
         assert self.structure_shift is not None
+
+        if not in_killzone:
+            self._void("I-4")
+            return None
 
         entry = calculate_entry_zone(
             self.structure_shift,

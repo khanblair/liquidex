@@ -1,7 +1,12 @@
 from datetime import timedelta
 
 from liquidex.backtest.data import generate_synthetic_series
-from liquidex.backtest.engine import default_poi_oracle, default_swing_oracle, run_backtest
+from liquidex.backtest.engine import (
+    default_killzone_oracle,
+    default_poi_oracle,
+    default_swing_oracle,
+    run_backtest,
+)
 from liquidex.models import Direction
 
 
@@ -62,6 +67,63 @@ def test_default_swing_oracle_empty_history_falls_back_to_permissive_extreme():
 
     assert oracle([], Direction.LONG) == float("-inf")
     assert oracle([], Direction.SHORT) == float("inf")
+
+
+def test_default_killzone_oracle_is_permissive(make_candle):
+    oracle = default_killzone_oracle()
+    assert oracle(make_candle(100, 101, 99, 100.5, minutes=0)) is True
+
+
+def test_run_backtest_voids_setups_outside_killzone_via_oracle():
+    """A real (non-permissive) killzone oracle must actually withhold setups -- proving I-4
+    is wired through the backtester into ``build_candidate_setup``, not just accepted and
+    ignored."""
+    htf_candles, ltf_candles = generate_synthetic_series()
+
+    result = run_backtest(
+        htf_candles,
+        ltf_candles,
+        engine_kwargs={"atr_period": 3},
+        ltf_atr_period=3,
+        ltf_horizon=timedelta(hours=1),
+        stop_buffer=0.5,
+        killzone_oracle=lambda candle: False,
+    )
+
+    assert result.setups == []
+
+
+def test_run_backtest_withholds_setup_when_ltf_atr_history_insufficient(make_candle):
+    """Before the fix, insufficient LTF ATR history silently fell back to ``atr=0.0``,
+    which trivially passes ``detect_structure_shift``'s displacement-quality check --
+    accepting any nonzero-body candle instead of withholding until real history
+    accumulates. Only 2 LTF warm-up candles are supplied here, far short of the default
+    ``ltf_atr_period(14) + 1 = 15`` candles ``_resolve_ltf_atr`` needs for a real ATR, so
+    this must withhold (produce no setup) rather than falsely confirm."""
+    htf_candles = [
+        make_candle(100, 101, 99, 100.5, minutes=0),
+        make_candle(100.5, 101.5, 99.5, 100.8, minutes=1),
+        make_candle(100.8, 101.8, 99.8, 101.0, minutes=2),
+        make_candle(101.0, 110.0, 100.0, 108.0, minutes=3),  # reference range
+        make_candle(100, 101, 97, 99.5, minutes=4),  # sweep
+        make_candle(99.5, 102, 98.5, 101.5, minutes=5),  # closes back inside -> TRAP_CONFIRMED
+    ]
+    ltf_candles = [
+        make_candle(100, 100.3, 99.8, 100.1, minutes=6),
+        make_candle(100.1, 100.4, 99.9, 100.2, minutes=7),
+        make_candle(100.2, 103.2, 100.0, 103.0, minutes=8),  # would-be displacement, body 2.8
+        make_candle(103.0, 103.5, 101.5, 103.2, minutes=9),
+    ]
+
+    result = run_backtest(
+        htf_candles,
+        ltf_candles,
+        engine_kwargs={"atr_period": 3},
+        ltf_horizon=timedelta(hours=1),
+        stop_buffer=0.5,
+    )
+
+    assert result.setups == []
 
 
 def test_run_backtest_end_to_end_finds_both_directions():
@@ -134,7 +196,11 @@ def test_run_backtest_recovers_after_an_expired_ltf_window(make_candle):
 
     # LTF candles for cycle 2's window ONLY -- cycle 1's window gets none, so it expires
     # unresolved. Without the engine.reset() on expiry, cycle 2 would never be detected.
+    # Includes one extra warm-up candle (minute 15) so a real LTF ATR (period=3 needs 4
+    # trailing candles) is available by the time the displacement candle (17) is evaluated,
+    # rather than relying on the insufficient-history withhold this test isn't about.
     ltf_candles = [
+        make_candle(100, 100.3, 99.8, 100.1, minutes=15),
         make_candle(100, 100.5, 99.5, 100.2, minutes=16),
         make_candle(100.2, 103.2, 100.0, 103.0, minutes=17),
         make_candle(103.0, 103.5, 101.5, 103.2, minutes=18),

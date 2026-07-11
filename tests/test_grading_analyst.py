@@ -67,6 +67,28 @@ def _fake_client(*contents: str) -> Any:
     return client
 
 
+def _fake_response_with_empty_choices() -> Any:
+    response = MagicMock()
+    response.choices = []
+    return response
+
+
+def test_grade_raises_grading_error_when_choices_is_empty():
+    """An empty ``choices`` list (seen from real providers on certain failure modes) must be
+    treated as a retryable malformed response, not crash with an unhandled IndexError."""
+    client = MagicMock()
+    client.chat.completions.create.side_effect = [
+        _fake_response_with_empty_choices(),
+        _fake_response_with_empty_choices(),
+    ]
+    analyst = DeepSeekAnalyst(client=client)
+
+    with pytest.raises(GradingError):
+        analyst.grade(_SETUP)
+
+    assert client.chat.completions.create.call_count == 2
+
+
 def test_grade_returns_populated_setup_grading_on_valid_response():
     client = _fake_client(json.dumps(_VALID_PAYLOAD))
     analyst = DeepSeekAnalyst(client=client)

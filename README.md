@@ -49,6 +49,14 @@ verify" below.
 - **Detection**: Phase 1's `run_backtest` replay engine, reused as-is.
 - **Grading**: Phase 2's `DeepSeekAnalyst`, given real killzone-session and symbol context
   computed from the actual fetched data (see below) — not left to guess it.
+- **I-4 (session timing)**: enforced as a hard invalidation, not just grading context — the
+  scanner passes a real `killzone_oracle` into the backtester (`killzones.is_in_any_killzone`
+  over `killzones.to_new_york_time`, a proper IANA `zoneinfo` UTC → America/New_York
+  conversion that correctly handles the EST/EDT transition) so a setup that mechanically
+  confirms outside every session window is voided (`"I-4"`) rather than passed through to
+  grading. `CRTEngine` itself has no timezone knowledge — this is a caller-supplied signal to
+  `build_candidate_setup`, exactly like `has_poi_tap`, defaulting permissive so every other
+  caller (backtests, paper trading) is unaffected unless it opts in.
 - **Notification**: `src/liquidex/automation/discord_notify.py` posts every setup found (with
   its grade and rationale), a "no setups" message when none are found, and any pipeline
   failure — so silence never means "everything is fine," it means the scanner didn't run.

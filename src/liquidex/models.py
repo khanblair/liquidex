@@ -24,6 +24,11 @@ class EngineState(enum.Enum):
     State 4 (Entry Optimization) is represented by ``CRTEngine.build_candidate_setup()``
     returning a ``CandidateSetup`` rather than by a distinct enum member, since Phase 0 does
     not track live order fills.
+
+    I-1, I-2, and I-3 are enforced internally by ``CRTEngine`` itself. I-4 (session/killzone
+    timing) is enforced from a caller-supplied signal instead, exactly like ``has_poi_tap`` --
+    ``CRTEngine`` has no timezone knowledge of its own. Pass ``in_killzone`` to
+    ``build_candidate_setup`` (see its docstring) to enforce it; the default is permissive.
     """
 
     RANGE_INIT = "range_init"

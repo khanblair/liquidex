@@ -149,6 +149,51 @@ def test_run_live_scan_grades_and_notifies_for_each_setup(monkeypatch):
         assert killzone_session == "ASIAN_RANGE"
 
 
+def test_run_live_scan_reports_one_setup_failure_without_dropping_the_rest(monkeypatch):
+    """One setup's grading failure must not silently drop every subsequent setup found
+    in the same run -- each is graded/notified independently."""
+    monkeypatch.setattr(live_scan, "TwelveDataClient", lambda: _FakeClient([], []))
+
+    setups = [_make_setup(Direction.LONG), _make_setup(Direction.SHORT)]
+    monkeypatch.setattr(live_scan, "run_backtest", lambda *a, **k: SimpleNamespace(setups=setups))
+
+    fixed_grading = SetupGrading(
+        grade="A",
+        confluence_score=90,
+        factors=ConfluenceFactors(
+            poi_quality=8,
+            htf_trend_alignment=8,
+            named_liquidity_pool=True,
+            killzone_timing=7,
+            ltf_displacement_quality=8,
+            smt_divergence=None,
+        ),
+        rationale="test rationale",
+    )
+
+    class FlakyAnalyst:
+        def __init__(self) -> None:
+            self._calls = 0
+
+        def grade(self, setup, *, symbol=None, killzone_session=None):
+            self._calls += 1
+            if self._calls == 1:
+                raise RuntimeError("DeepSeek unavailable")
+            return fixed_grading
+
+    monkeypatch.setattr(live_scan, "DeepSeekAnalyst", FlakyAnalyst)
+
+    notified = []
+    monkeypatch.setattr(live_scan, "notify_discord", lambda url, msg: notified.append(msg))
+
+    live_scan.run_live_scan("https://discord.example/webhook")
+
+    assert len(notified) == 2
+    assert "live_scan setup" in notified[0]
+    assert "DeepSeek unavailable" in notified[0]
+    assert "Grade: **A**" in notified[1]
+
+
 def test_main_returns_1_when_webhook_url_missing(monkeypatch):
     monkeypatch.delenv("DISCORD_WEBHOOK_URL", raising=False)
 
@@ -177,3 +222,22 @@ def test_main_notifies_error_and_returns_1_on_failure(monkeypatch):
     assert len(notified) == 1
     assert "live_scan" in notified[0]
     assert "boom" in notified[0]
+
+
+def test_main_survives_discord_itself_failing_during_error_reporting(monkeypatch, capsys):
+    """If the original failure IS Discord-related, the fallback error notification must not
+    itself raise uncaught -- there's no other channel left to report through, so this must
+    degrade to a clean return code instead of crashing the process."""
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook")
+
+    def failing_run_live_scan(webhook_url: str) -> None:
+        raise RuntimeError("boom")
+
+    def failing_notify_discord(url: str, msg: str) -> None:
+        raise Exception("webhook is down too")
+
+    monkeypatch.setattr(live_scan, "run_live_scan", failing_run_live_scan)
+    monkeypatch.setattr(live_scan, "notify_discord", failing_notify_discord)
+
+    assert live_scan.main() == 1
+    assert "webhook is down too" in capsys.readouterr().err

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 from datetime import datetime
 
 import pytest
 
-from liquidex.marketdata.twelvedata import TwelveDataClient, TwelveDataError
+import liquidex.marketdata.twelvedata as twelvedata
+from liquidex.marketdata.twelvedata import TwelveDataClient, TwelveDataError, _parse_datetime
 
 _VALID_RESPONSE = json.dumps(
     {
@@ -101,6 +103,46 @@ def test_injected_fetch_skips_api_key_requirement(monkeypatch):
     candles = client.fetch_series("EUR/USD", "1h")
 
     assert len(candles) == 2
+
+
+def test_parse_datetime_raises_twelvedataerror_on_unparseable_format():
+    with pytest.raises(TwelveDataError):
+        _parse_datetime("01/01/2026")
+
+
+def test_fetch_series_raises_twelvedataerror_on_unparseable_datetime():
+    malformed = json.dumps(
+        {
+            "status": "ok",
+            "values": [
+                {"datetime": "not-a-date", "open": "1", "high": "1", "low": "1", "close": "1"}
+            ],
+        }
+    )
+    client = TwelveDataClient(fetch=_fake_fetch(malformed))
+
+    with pytest.raises(TwelveDataError):
+        client.fetch_series("EUR/USD", "1h")
+
+
+def test_default_fetch_translates_http_error_to_twelvedataerror(monkeypatch):
+    def fake_urlopen(url, timeout=10):
+        raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+
+    monkeypatch.setattr(twelvedata.urllib.request, "urlopen", fake_urlopen)
+
+    with pytest.raises(TwelveDataError, match="429"):
+        twelvedata._default_fetch("https://api.twelvedata.com/time_series?x=1")
+
+
+def test_default_fetch_translates_url_error_to_twelvedataerror(monkeypatch):
+    def fake_urlopen(url, timeout=10):
+        raise urllib.error.URLError("name resolution failed")
+
+    monkeypatch.setattr(twelvedata.urllib.request, "urlopen", fake_urlopen)
+
+    with pytest.raises(TwelveDataError):
+        twelvedata._default_fetch("https://api.twelvedata.com/time_series?x=1")
 
 
 @pytest.mark.skipif(

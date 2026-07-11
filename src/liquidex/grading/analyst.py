@@ -328,11 +328,11 @@ class DeepSeekAnalyst:
                 extra_body={"thinking": {"type": "enabled"}},
                 reasoning_effort=self._reasoning_effort,
             )
-            content = response.choices[0].message.content
             try:
+                content = response.choices[0].message.content
                 return _parse_grading_response(content)
-            except ValueError as exc:
-                last_error = exc
+            except (ValueError, IndexError) as exc:
+                last_error = exc if isinstance(exc, ValueError) else ValueError(str(exc))
 
         raise GradingError(
             f"DeepSeek Analyst returned malformed output after {_MAX_ATTEMPTS} attempts: "

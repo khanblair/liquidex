@@ -26,6 +26,35 @@ data and a notification channel; does not implement Phase 5 (no capital is deplo
 - **No profitability verification**: explicitly out of scope for this pipeline. See the
   README's "What this does *not* verify" section.
 
+## Post-launch fixes (2026-07-11 code review)
+
+A full-repo code review after this automation went live found several correctness bugs,
+since fixed:
+
+- **I-4 (session timing) was never actually enforced**, despite `EngineState`'s docstring
+  claiming all four hard invalidation rules reset the engine. Fixed by making it a
+  caller-supplied signal on `CRTEngine.build_candidate_setup` (`in_killzone`, default
+  permissive), mirroring how `has_poi_tap` already works — `CRTEngine` has no timezone
+  knowledge of its own. `Backtester` gained a matching `killzone_oracle` (default
+  permissive), and `live_scan.py` now passes a real one built on `killzones.to_new_york_time`
+  + `is_in_any_killzone`.
+- **The EST offset was DST-unaware** (`live_scan.py`'s `_EST_OFFSET = timedelta(hours=-5)`),
+  silently misclassifying killzone sessions ~8 months a year during EDT. Replaced with
+  `killzones.to_new_york_time`, a proper `zoneinfo`-based UTC → America/New_York conversion —
+  now the single place in the codebase that knows about the DST transition.
+- **Insufficient LTF ATR history silently fell back to `atr=0.0`** in
+  `Backtester._resolve_ltf_atr`, which trivially passes `detect_structure_shift`'s
+  displacement-quality check instead of withholding the setup. Fixed: `atr=None` now means
+  "can't compute yet," and `detect_structure_shift` always withholds on `None`.
+- A handful of narrower robustness fixes: per-setup try/except in the live scanner and paper
+  trading loops (one failure no longer drops every other setup in the same run — in paper
+  trading, grading and outcome simulation are guarded independently so a setup degrades to
+  an ungraded/untaken logged entry rather than being lost, per doc Section 4.6), a guard on
+  the Discord fallback notifier so a broken webhook can't crash the process while reporting
+  itself, an `IndexError` guard on the DeepSeek response parsing retry loop, and proper
+  `TwelveDataError` translation for HTTP/URL errors and unparseable timestamps in the Twelve
+  Data client (previously raw `urllib`/`ValueError` exceptions leaked through).
+
 ## Credential handling
 
 Per this assistant's operating rules, API keys and webhook URLs are never entered into any

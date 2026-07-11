@@ -98,6 +98,28 @@ def _fake_client(*contents: str) -> Any:
     return client
 
 
+def _fake_response_with_empty_choices() -> Any:
+    response = MagicMock()
+    response.choices = []
+    return response
+
+
+def test_reflect_raises_reflection_error_when_choices_is_empty():
+    """An empty ``choices`` list must be treated as a retryable malformed response, not
+    crash with an unhandled IndexError."""
+    client = MagicMock()
+    client.chat.completions.create.side_effect = [
+        _fake_response_with_empty_choices(),
+        _fake_response_with_empty_choices(),
+    ]
+    reviewer = DeepSeekReviewer(client=client)
+
+    with pytest.raises(ReflectionError):
+        reviewer.reflect(_ENTRIES)
+
+    assert client.chat.completions.create.call_count == 2
+
+
 def test_reflect_returns_populated_reflection_report_on_valid_response():
     client = _fake_client(json.dumps(_VALID_PAYLOAD))
     reviewer = DeepSeekReviewer(client=client)
