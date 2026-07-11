@@ -39,9 +39,22 @@ class SetupGrading:
 
 
 class Analyst(Protocol):
-    """Grades a mechanically valid ``CandidateSetup`` via the DeepSeek Analyst layer."""
+    """Grades a mechanically valid ``CandidateSetup`` via the DeepSeek Analyst layer.
 
-    def grade(self, setup: CandidateSetup) -> SetupGrading: ...
+    ``symbol``/``killzone_session`` are optional grounding context: pass them when the
+    caller actually knows the instrument and the session the setup formed in (e.g. the live
+    scanner does), so the Analyst scores ``killzone_timing`` against a real session instead
+    of guessing one from numbers alone. Omit them (default ``None``) when that context isn't
+    available -- the prompt instructs the model to grade conservatively rather than invent it.
+    """
+
+    def grade(
+        self,
+        setup: CandidateSetup,
+        *,
+        symbol: str | None = None,
+        killzone_session: str | None = None,
+    ) -> SetupGrading: ...
 
 
 class GradingError(RuntimeError):
@@ -61,6 +74,38 @@ rule engine. Your job is ONLY to score confluence quality and macro
 context, and return strict JSON matching the provided schema. Do not
 include any text outside the JSON object.
 
+CRT confluence factors, per the reference guide:
+- poi_quality: how significant the reference range's interaction with a real point of
+  interest appears from the levels given (structural confluence).
+- htf_trend_alignment: whether this setup's direction aligns with the broader HTF order
+  flow implied by the reference range and its position.
+- named_liquidity_pool: whether the sweep plausibly took a specific, named liquidity pool
+  (e.g. prior day/week high/low, equal highs/lows) rather than an arbitrary level.
+- killzone_timing: how favorable the session timing is (see guide Section 6: London Open,
+  NY AM, and the Asian-into-London transition are highest quality; NY PM and Asian-only
+  are lower; outside any killzone is lowest).
+- ltf_displacement_quality: how clean and decisive the LTF structure shift's displacement
+  candle is (wide range, strong close, leaves a clear FVG) versus choppy/weak.
+- smt_divergence: whether correlated-pair divergence is evidenced; use null if no
+  correlated-pair data was provided (this factor is null far more often than not).
+
+GROUNDING RULE — this is the most important instruction: only score a factor using
+information actually present in the setup context below. If the context does not include
+what a factor needs (no killzone_session given, no correlated-pair data given, no broader
+HTF series beyond the reference range), score that factor at its lowest/most conservative
+value (0, false, or null) and say so explicitly in the rationale. Never invent or assume
+unstated detail — a confident-sounding guess is worse than an honest "insufficient data."
+
+Setup context fields you may receive:
+- symbol: the instrument this setup is for (may be absent).
+- killzone_session: the session name the sweep occurred in, one of ASIAN_RANGE,
+  LONDON_OPEN, NY_AM, NY_PM, or null if outside every killzone or not computed by the
+  caller. This is real, caller-computed data — not a guess — so grade killzone_timing
+  against it directly when present.
+- displacement_candle: the actual OHLC of the LTF candle that produced the structure
+  shift, so you can judge ltf_displacement_quality from real candle shape, not just the
+  resulting FVG bounds.
+
 Schema:
 {
   "grade": "A" | "B" | "C" | "VOID",
@@ -73,7 +118,8 @@ Schema:
      "ltf_displacement_quality": integer 0-10,
      "smt_divergence": boolean | null
   },
-  "rationale": "string, 2-4 sentences, plain language"
+  "rationale": "string, 2-4 sentences, plain language — note any factor graded low \
+due to missing data"
 }"""
 
 _ANALYST_USER_TEMPLATE = (
@@ -87,15 +133,23 @@ accept partial data", not an unbounded loop that could burn tokens on a persiste
 misbehaving model."""
 
 
-def _serialize_setup(setup: CandidateSetup) -> dict[str, Any]:
+def _serialize_setup(
+    setup: CandidateSetup, *, symbol: str | None, killzone_session: str | None
+) -> dict[str, Any]:
     """Curated JSON shape for ``{structured_setup_json}`` (doc Section 12.1's User turn).
 
     ``dataclasses.asdict`` isn't used directly because ``CandidateSetup`` embeds
     ``Direction`` enums and ``datetime``s (via ``ReferenceRange.formed_at``,
     ``Sweep.swept_at``, and the displacement ``Candle.open_time``) that aren't
-    JSON-serializable and aren't relevant to the Analyst's confluence judgment.
+    JSON-serializable. Raw timestamps are still omitted (the model doesn't need them once
+    ``killzone_session`` -- the thing they'd actually be used to derive -- is given
+    directly), but the displacement candle's OHLC is included so ``ltf_displacement_quality``
+    can be judged from real candle shape rather than only the resulting FVG bounds.
     """
+    displacement = setup.structure_shift.displacement_candle
     return {
+        "symbol": symbol,
+        "killzone_session": killzone_session,
         "direction": setup.direction.value,
         "reference_range": {
             "high": setup.reference.high,
@@ -110,6 +164,12 @@ def _serialize_setup(setup: CandidateSetup) -> dict[str, Any]:
             "direction": setup.structure_shift.direction.value,
             "fvg_high": setup.structure_shift.fvg_high,
             "fvg_low": setup.structure_shift.fvg_low,
+            "displacement_candle": {
+                "open": displacement.open,
+                "high": displacement.high,
+                "low": displacement.low,
+                "close": displacement.close,
+            },
         },
         "entry": {
             "method": setup.entry.method,
@@ -212,16 +272,25 @@ class DeepSeekAnalyst:
     The API key is only ever resolved inside ``__init__``, and only when no ``client``
     is injected — importing this module, or injecting a fake client for tests, must
     never require ``DEEPSEEK_API_KEY`` to be set.
+
+    Uses ``deepseek-v4-pro`` in thinking mode (not the doc's originally-suggested
+    ``deepseek-v4-flash`` non-thinking mode) — a deliberate departure from doc Section
+    5.1's cost/latency-optimized recommendation for high-volume real-time grading, made
+    because grading quality was judged more important than per-call cost here. Thinking
+    mode does not support ``temperature`` (confirmed against the live API), so it is
+    omitted entirely rather than silently ignored.
     """
 
     def __init__(
         self,
         api_key: str | None = None,
         base_url: str = "https://api.deepseek.com",
-        model: str = "deepseek-v4-flash",
+        model: str = "deepseek-v4-pro",
+        reasoning_effort: str = "high",
         client: OpenAI | None = None,
     ) -> None:
         self._model = model
+        self._reasoning_effort = reasoning_effort
         if client is not None:
             self._client = client
             return
@@ -234,8 +303,16 @@ class DeepSeekAnalyst:
             )
         self._client = OpenAI(api_key=resolved_key, base_url=base_url)
 
-    def grade(self, setup: CandidateSetup) -> SetupGrading:
-        structured_setup_json = json.dumps(_serialize_setup(setup))
+    def grade(
+        self,
+        setup: CandidateSetup,
+        *,
+        symbol: str | None = None,
+        killzone_session: str | None = None,
+    ) -> SetupGrading:
+        structured_setup_json = json.dumps(
+            _serialize_setup(setup, symbol=symbol, killzone_session=killzone_session)
+        )
         user_content = _ANALYST_USER_TEMPLATE.format(structured_setup_json=structured_setup_json)
         messages = [
             {"role": "system", "content": ANALYST_SYSTEM_PROMPT},
@@ -248,7 +325,8 @@ class DeepSeekAnalyst:
                 model=self._model,
                 messages=messages,  # type: ignore[call-overload]
                 response_format={"type": "json_object"},
-                temperature=0.2,
+                extra_body={"thinking": {"type": "enabled"}},
+                reasoning_effort=self._reasoning_effort,
             )
             content = response.choices[0].message.content
             try:

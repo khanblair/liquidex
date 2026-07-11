@@ -1,0 +1,36 @@
+name: Live Scan
+
+on:
+  schedule:
+    # Aligned to the CRT guide's four killzones (Section 6), in UTC/GMT:
+    # 22:00 Asian range open, 06:00 London open, 12:00 NY AM, 17:00 NY PM.
+    - cron: "0 22,6,12,17 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    # deepseek-v4-pro in thinking mode runs ~45s per grading call (measured live), and a run
+    # can grade more than one setup -- 5 minutes was sized for the old fast/flash model and
+    # is now too tight; a GH Actions timeout kill bypasses live_scan.py's own try/except, so
+    # it would skip the Discord failure notification entirely. 10 minutes leaves real margin.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run live scan
+        env:
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python -m liquidex.automation.live_scan

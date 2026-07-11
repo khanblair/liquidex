@@ -23,10 +23,11 @@ This repository implements Phases 0-4 of the roadmap in
   CSV-loaded candles, with injectable POI/swing-point oracles (real detection is out of
   scope; see the module docstrings).
 - **Phase 2** — `src/liquidex/grading/`: `DeepSeekAnalyst`, the confluence-grading layer,
-  calling the DeepSeek API per the project doc's Section 12.1 prompt/schema.
+  calling the DeepSeek API per the project doc's Section 12.1 prompt/schema, using
+  `deepseek-v4-pro` in thinking mode (see "DeepSeek model & prompting" below).
 - **Phase 3** — `src/liquidex/journal/`: `SqliteJournalStore` for lossless trade logging, and
   `DeepSeekReviewer`, the reflection layer that mines a journal sample and proposes (never
-  auto-applies) ruleset changes.
+  auto-applies) ruleset changes. Also uses `deepseek-v4-pro` in thinking mode.
 - **Phase 4** — `src/liquidex/paper_trading/`: a simulated trading session wiring Phases 1-3
   together behind a pluggable human `ApprovalGate` (CLI prompt or grade-based auto-approve).
 
@@ -36,6 +37,74 @@ the original roadmap.
 DeepSeek-backed tests (`grading`/`journal` live tests) are skip-gated on a `DEEPSEEK_API_KEY`
 environment variable and only run when one is present; see `.env.example`.
 
+## Live scanner (unattended automation)
+
+`src/liquidex/automation/` runs the pipeline unattended, on a schedule, with no human
+watching in real time: **fetch real market data → detect a CRT setup → grade it → post to
+Discord.** It does not place, simulate, or track any trade — see "What this does *not*
+verify" below.
+
+- **Data source**: `src/liquidex/marketdata/twelvedata.py` — real EUR/USD OHLCV from
+  [Twelve Data](https://twelvedata.com), H1 reference + M15 execution timeframes.
+- **Detection**: Phase 1's `run_backtest` replay engine, reused as-is.
+- **Grading**: Phase 2's `DeepSeekAnalyst`, given real killzone-session and symbol context
+  computed from the actual fetched data (see below) — not left to guess it.
+- **Notification**: `src/liquidex/automation/discord_notify.py` posts every setup found (with
+  its grade and rationale), a "no setups" message when none are found, and any pipeline
+  failure — so silence never means "everything is fine," it means the scanner didn't run.
+- **Schedule**: `.github/workflows/live_scan.yml`, cron `0 22,6,12,17 * * *` UTC — four times
+  a day, aligned to the CRT guide's Asian Range / London Open / NY AM / NY PM killzones
+  (Section 6). Also runs on-demand via `workflow_dispatch`.
+
+### What this does *not* verify
+
+**DeepSeek does not verify that CRT is profitable, and nothing in this automated pipeline
+tracks whether any detected setup would have won or lost.** The Analyst only grades a single
+setup's *confluence quality* against the guide's rubric (structural confluence, killzone
+timing, displacement quality, etc.) — that is a judgment call about setup quality, not a
+statistical claim about win rate. The project's actual mechanism for that is Phase 3's
+Reviewer, which mines a **journal of realized outcomes** for correlation — but the live
+scanner is intentionally stateless (see `live_scan.py`'s module docstring) and does not log
+to a journal, so there is currently no accumulated sample for the Reviewer to run against.
+Wiring the scanner into Phase 4's paper-trading + journal (deferred when this automation was
+first scoped) is the natural next step if profitability tracking is wanted.
+
+### DeepSeek model & prompting
+
+Both the Analyst and Reviewer use `deepseek-v4-pro` with thinking mode enabled
+(`extra_body={"thinking": {"type": "enabled"}}`, `reasoning_effort="high"` for the Analyst,
+`"max"` for the Reviewer) — a deliberate upgrade from the project doc's original
+cost/latency-optimized `deepseek-v4-flash` non-thinking suggestion for real-time grading.
+Confirmed live: thinking mode is compatible with `response_format={"type": "json_object"}`,
+but does not support `temperature` (omitted entirely, not silently ignored). Tradeoff worth
+knowing: a single grading call took ~45s in thinking mode during testing, versus a few
+seconds in flash/non-thinking mode — the workflow's timeout is sized accordingly.
+
+The Analyst's system prompt now explicitly grounds every scored factor in data actually
+provided (real killzone session, real symbol, the actual LTF displacement candle's OHLC) and
+instructs the model to score conservatively — rather than invent a plausible-sounding
+number — for any factor it lacks evidence for (named liquidity pool identification, HTF
+trend beyond the reference range itself, and SMT divergence remain ungrounded, since those
+would need subsystems this repo doesn't build yet).
+
+### Required GitHub repository secrets
+
+The live scanner needs three secrets set on the repo (`Settings → Secrets and variables →
+Actions`, or via `gh secret set <name>` — run these yourself; this assistant does not set
+secrets on your behalf):
+
+| Secret | Used for |
+| :--- | :--- |
+| `TWELVEDATA_API_KEY` | Fetching real EUR/USD candles |
+| `DEEPSEEK_API_KEY` | Grading detected setups |
+| `DISCORD_WEBHOOK_URL` | Posting setup/no-setup/error notifications |
+
+```bash
+gh secret set TWELVEDATA_API_KEY --repo khanblair/liquidex
+gh secret set DEEPSEEK_API_KEY --repo khanblair/liquidex
+gh secret set DISCORD_WEBHOOK_URL --repo khanblair/liquidex
+```
+
 ## Development
 
 ```bash
@@ -44,7 +113,7 @@ pip install -e ".[dev]"
 
 ruff check .
 mypy src
-pytest --cov=liquidex          # DeepSeek live tests skip without DEEPSEEK_API_KEY
+pytest --cov=liquidex          # DeepSeek/Twelve Data live tests skip without their keys
 ```
 
 ## CI / Reports
@@ -52,3 +121,4 @@ pytest --cov=liquidex          # DeepSeek live tests skip without DEEPSEEK_API_K
 - `.github/workflows/ci.yml` runs lint, type checks, and tests on every push/PR to `main`.
 - `.github/workflows/pages.yml` publishes the latest test + coverage report to GitHub Pages
   on every push to `main`.
+- `.github/workflows/live_scan.yml` runs the unattended live scanner (see above).

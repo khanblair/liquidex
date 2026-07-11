@@ -259,16 +259,27 @@ class DeepSeekReviewer:
     ``reflect()`` only ever returns a ``ReflectionReport`` for a human to review — per doc
     Section 7 ("Propose, don't auto-apply... reviewed by a human before being merged into
     the live ruleset"), this class has no mechanism to apply its own proposed changes.
+
+    Uses ``deepseek-v4-pro`` in thinking mode at ``reasoning_effort="max"`` by default --
+    this actually matches doc Section 5.1's *original* guidance for this component ("Deep
+    reflection-loop analysis... DeepSeek R1 (or V4's 'thinking' mode)"; "max" effort is
+    documented for "multi-step... agents", which mining a trade sample for correlations is).
+    The first build of this class defaulted to ``deepseek-v4-flash`` non-thinking mode,
+    mirroring doc Section 13's oversimplified sample code rather than Section 5.1's actual
+    per-component guidance -- corrected here. Thinking mode does not support ``temperature``
+    (confirmed against the live API), so it is omitted entirely rather than silently ignored.
     """
 
     def __init__(
         self,
         api_key: str | None = None,
         base_url: str = "https://api.deepseek.com",
-        model: str = "deepseek-v4-flash",
+        model: str = "deepseek-v4-pro",
+        reasoning_effort: str = "max",
         client: OpenAI | None = None,
     ) -> None:
         self._model = model
+        self._reasoning_effort = reasoning_effort
         if client is not None:
             self._client = client
             return
@@ -295,7 +306,8 @@ class DeepSeekReviewer:
                 model=self._model,
                 messages=messages,  # type: ignore[call-overload]
                 response_format={"type": "json_object"},
-                temperature=0.1,
+                extra_body={"thinking": {"type": "enabled"}},
+                reasoning_effort=self._reasoning_effort,
             )
             content = response.choices[0].message.content
             try:

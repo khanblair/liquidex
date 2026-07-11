@@ -34,3 +34,11 @@ def is_in_killzone(est_time: datetime, session: Session) -> bool:
 def is_in_any_killzone(est_time: datetime) -> bool:
     """I-4: the setup forms outside authorized session windows -> invalid if False."""
     return any(is_in_killzone(est_time, session) for session in Session)
+
+
+def determine_session(est_time: datetime) -> Session | None:
+    """Which killzone (if any) ``est_time`` falls in -- ``None`` outside every window."""
+    for session in Session:
+        if is_in_killzone(est_time, session):
+            return session
+    return None

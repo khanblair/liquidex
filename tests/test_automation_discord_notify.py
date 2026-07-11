@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime
+
+import pytest
+
+from liquidex.automation.discord_notify import (
+    DiscordNotifyError,
+    format_error_message,
+    format_no_setups_message,
+    format_setup_message,
+    notify_discord,
+)
+from liquidex.grading.analyst import ConfluenceFactors, SetupGrading
+from liquidex.models import (
+    CandidateSetup,
+    Candle,
+    Direction,
+    EntryZone,
+    ReferenceRange,
+    StructureShift,
+    Sweep,
+    TradeLevels,
+)
+
+_SETUP = CandidateSetup(
+    direction=Direction.LONG,
+    reference=ReferenceRange(high=110, low=100, equilibrium=105, formed_at=datetime(2026, 1, 1)),
+    sweep=Sweep(direction=Direction.LONG, extreme=97, swept_at=datetime(2026, 1, 1, 0, 4)),
+    structure_shift=StructureShift(
+        direction=Direction.LONG,
+        displacement_candle=Candle(
+            open_time=datetime(2026, 1, 1, 0, 7), open=100.2, high=103.2, low=100.0, close=103.0
+        ),
+        fvg_high=101.5,
+        fvg_low=100.5,
+    ),
+    entry=EntryZone(method="fvg_0_5", price=101.0),
+    levels=TradeLevels(stop_loss=96.5, take_profit_1=105, take_profit_2=110),
+)
+
+_GRADING = SetupGrading(
+    grade="A",
+    confluence_score=82,
+    factors=ConfluenceFactors(
+        poi_quality=8,
+        htf_trend_alignment=7,
+        named_liquidity_pool=True,
+        killzone_timing=6,
+        ltf_displacement_quality=9,
+        smt_divergence=None,
+    ),
+    rationale="Strong HTF alignment with a clean displacement leg through a named pool.",
+)
+
+
+def test_notify_discord_posts_json_content_via_injected_poster():
+    calls = []
+
+    def fake_post(url: str, payload: bytes) -> None:
+        calls.append((url, json.loads(payload)))
+
+    notify_discord("https://discord.example/webhook", "hello world", post=fake_post)
+
+    assert len(calls) == 1
+    url, body = calls[0]
+    assert url == "https://discord.example/webhook"
+    assert body == {"content": "hello world"}
+
+
+def test_notify_discord_propagates_poster_errors():
+    def failing_post(url: str, payload: bytes) -> None:
+        raise DiscordNotifyError("Discord webhook returned HTTP 404: Not Found")
+
+    with pytest.raises(DiscordNotifyError):
+        notify_discord("https://discord.example/webhook", "hello", post=failing_post)
+
+
+def test_format_setup_message_includes_grade_and_rationale_when_graded():
+    message = format_setup_message(_SETUP, _GRADING)
+
+    assert "LONG" in message
+    assert "101.0" in message
+    assert "96.5" in message
+    assert "Grade: **A**" in message
+    assert _GRADING.rationale in message
+
+
+def test_format_setup_message_notes_no_grade_when_ungraded():
+    message = format_setup_message(_SETUP, None)
+
+    assert "Grade: none" in message
+
+
+def test_format_no_setups_message_names_the_symbol():
+    message = format_no_setups_message("EUR/USD")
+
+    assert "EUR/USD" in message
+
+
+def test_format_error_message_includes_context_and_exception_type():
+    message = format_error_message("live_scan", ValueError("boom"))
+
+    assert "live_scan" in message
+    assert "ValueError" in message
+    assert "boom" in message
