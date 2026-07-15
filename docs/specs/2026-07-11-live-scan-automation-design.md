@@ -55,6 +55,24 @@ since fixed:
   `TwelveDataError` translation for HTTP/URL errors and unparseable timestamps in the Twelve
   Data client (previously raw `urllib`/`ValueError` exceptions leaked through).
 
+## Multi-instrument scanning (2026-07-15)
+
+After weeks of live runs found zero EUR/USD setups (traced to the strict zero-wick-overlap
+3-candle FVG requirement in `ltf_structure.py` — confirmed by instrumenting the detection
+funnel against real market history, not a timeframe or displacement-threshold issue), Gold
+(`XAU/USD`) was added as a second scanned instrument per the guide's Section 9.5 note that
+Gold is one of the NY AM killzone's best instruments. `live_scan.INSTRUMENTS` now holds an
+`InstrumentConfig` (symbol + stop buffer) per instrument, scanned sequentially in the same
+run — 4 Twelve Data calls total, still well inside free-tier limits. The scanner posts one
+comparison summary per run (`format_scan_summary_message`) alongside the existing per-setup
+detail messages, and one instrument's fetch/backtest failure no longer blocks the other.
+
+Re-running the same funnel diagnostic against ~3 weeks of real Gold history found the
+identical bottleneck: 9/9 LTF evaluations broke structure, only 1/9 passed the displacement
+gate, and 0/9 passed the FVG gate. Adding Gold diversifies *when* a qualifying setup might
+appear (two markets instead of one), but the FVG requirement is a property of the rule
+itself, not of EUR/USD specifically — it will not by itself guarantee visible setups.
+
 ## Credential handling
 
 Per this assistant's operating rules, API keys and webhook URLs are never entered into any

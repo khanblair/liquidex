@@ -44,9 +44,15 @@ watching in real time: **fetch real market data → detect a CRT setup → grade
 Discord.** It does not place, simulate, or track any trade — see "What this does *not*
 verify" below.
 
-- **Data source**: `src/liquidex/marketdata/twelvedata.py` — real EUR/USD OHLCV from
-  [Twelve Data](https://twelvedata.com), H1 reference + M15 execution timeframes.
-- **Detection**: Phase 1's `run_backtest` replay engine, reused as-is.
+- **Instruments**: `live_scan.INSTRUMENTS` — currently EUR/USD and Gold (`XAU/USD`), each with
+  its own sweep-wick stop buffer (`InstrumentConfig.stop_buffer`, in the instrument's own
+  price units — Gold's is far wider than EUR/USD's 3 pips, per the CRT guide's Section 9.5
+  note on Gold's "deep, violent sweep wicks"). Scanned sequentially in the same run.
+- **Data source**: `src/liquidex/marketdata/twelvedata.py` — real OHLCV from
+  [Twelve Data](https://twelvedata.com), H1 reference + M15 execution timeframes for every
+  instrument.
+- **Detection**: Phase 1's `run_backtest` replay engine, reused as-is, run independently per
+  instrument.
 - **Grading**: Phase 2's `DeepSeekAnalyst`, given real killzone-session and symbol context
   computed from the actual fetched data (see below) — not left to guess it.
 - **I-4 (session timing)**: enforced as a hard invalidation, not just grading context — the
@@ -58,8 +64,11 @@ verify" below.
   `build_candidate_setup`, exactly like `has_poi_tap`, defaulting permissive so every other
   caller (backtests, paper trading) is unaffected unless it opts in.
 - **Notification**: `src/liquidex/automation/discord_notify.py` posts every setup found (with
-  its grade and rationale), a "no setups" message when none are found, and any pipeline
-  failure — so silence never means "everything is fine," it means the scanner didn't run.
+  its grade and rationale) as its own message, plus one comparison summary at the end of every
+  run listing each instrument's outcome side-by-side (e.g. "EUR/USD — no setups" /
+  "XAU/USD — 1 setup (LONG, Grade B)"), and any pipeline failure — so silence never means
+  "everything is fine," it means the scanner didn't run. One instrument's fetch/backtest
+  failure, or one setup's grading failure, does not drop the rest of the run.
 - **Schedule**: `.github/workflows/live_scan.yml`, cron `0 22,6,12,17 * * *` UTC — four times
   a day, aligned to the CRT guide's Asian Range / London Open / NY AM / NY PM killzones
   (Section 6). Also runs on-demand via `workflow_dispatch`.
@@ -103,7 +112,7 @@ secrets on your behalf):
 
 | Secret | Used for |
 | :--- | :--- |
-| `TWELVEDATA_API_KEY` | Fetching real EUR/USD candles |
+| `TWELVEDATA_API_KEY` | Fetching real candles for every configured instrument |
 | `DEEPSEEK_API_KEY` | Grading detected setups |
 | `DISCORD_WEBHOOK_URL` | Posting setup/no-setup/error notifications |
 

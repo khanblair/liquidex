@@ -9,8 +9,9 @@ import pytest
 import liquidex.automation.discord_notify as discord_notify
 from liquidex.automation.discord_notify import (
     DiscordNotifyError,
+    InstrumentScanResult,
     format_error_message,
-    format_no_setups_message,
+    format_scan_summary_message,
     format_setup_message,
     notify_discord,
 )
@@ -121,10 +122,50 @@ def test_format_setup_message_notes_no_grade_when_ungraded():
     assert "Grade: none" in message
 
 
-def test_format_no_setups_message_names_the_symbol():
-    message = format_no_setups_message("EUR/USD")
+def test_format_scan_summary_message_reports_no_setups_per_instrument():
+    results = [
+        InstrumentScanResult(symbol="EUR/USD", graded_setups=[]),
+        InstrumentScanResult(symbol="XAU/USD", graded_setups=[]),
+    ]
 
-    assert "EUR/USD" in message
+    message = format_scan_summary_message(results)
+
+    assert "EUR/USD — no setups" in message
+    assert "XAU/USD — no setups" in message
+
+
+def test_format_scan_summary_message_compares_instruments_with_setups():
+    results = [
+        InstrumentScanResult(symbol="EUR/USD", graded_setups=[]),
+        InstrumentScanResult(symbol="XAU/USD", graded_setups=[(_SETUP, _GRADING)]),
+    ]
+
+    message = format_scan_summary_message(results)
+
+    assert "EUR/USD — no setups" in message
+    assert "XAU/USD — 1 setup" in message
+    assert "LONG" in message
+    assert "Grade A" in message
+
+
+def test_format_scan_summary_message_notes_ungraded_setups():
+    results = [InstrumentScanResult(symbol="XAU/USD", graded_setups=[(_SETUP, None)])]
+
+    message = format_scan_summary_message(results)
+
+    assert "Grade ungraded" in message
+
+
+def test_format_scan_summary_message_pluralizes_multiple_setups():
+    results = [
+        InstrumentScanResult(
+            symbol="XAU/USD", graded_setups=[(_SETUP, _GRADING), (_SETUP, _GRADING)]
+        )
+    ]
+
+    message = format_scan_summary_message(results)
+
+    assert "2 setups" in message
 
 
 def test_format_error_message_includes_context_and_exception_type():

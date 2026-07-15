@@ -46,9 +46,10 @@ def _make_setup(direction: Direction) -> CandidateSetup:
 
 
 class _FakeClient:
-    def __init__(self, htf_candles: list[object], ltf_candles: list[object]) -> None:
-        self._htf_candles = htf_candles
-        self._ltf_candles = ltf_candles
+    """Serves fixed HTF/LTF candles per symbol, keyed by ``live_scan.INSTRUMENTS`` order."""
+
+    def __init__(self, per_symbol: dict[str, tuple[list[object], list[object]]]) -> None:
+        self._per_symbol = per_symbol
 
     def fetch_series(
         self,
@@ -57,25 +58,18 @@ class _FakeClient:
         outputsize: int = 30,
         timezone: str | None = None,
     ) -> list[object]:
-        assert symbol == live_scan.SYMBOL
         assert timezone == "UTC"
-        return self._htf_candles if interval == live_scan.HTF_INTERVAL else self._ltf_candles
+        htf_candles, ltf_candles = self._per_symbol[symbol]
+        return htf_candles if interval == live_scan.HTF_INTERVAL else ltf_candles
 
 
-def test_run_live_scan_notifies_no_setups_message_when_none_found(monkeypatch):
-    htf_candles = ["htf-1"]
-    ltf_candles = ["ltf-1"]
-    monkeypatch.setattr(
-        live_scan, "TwelveDataClient", lambda: _FakeClient(htf_candles, ltf_candles)
-    )
+def _empty_client() -> _FakeClient:
+    return _FakeClient({instrument.symbol: ([], []) for instrument in live_scan.INSTRUMENTS})
 
-    def fake_run_backtest(htf, ltf, **kwargs):
-        assert htf == htf_candles
-        assert ltf == ltf_candles
-        assert kwargs["stop_buffer"] == live_scan.STOP_BUFFER
-        return SimpleNamespace(setups=[])
 
-    monkeypatch.setattr(live_scan, "run_backtest", fake_run_backtest)
+def test_run_live_scan_notifies_summary_with_no_setups_for_every_instrument(monkeypatch):
+    monkeypatch.setattr(live_scan, "TwelveDataClient", _empty_client)
+    monkeypatch.setattr(live_scan, "run_backtest", lambda *a, **k: SimpleNamespace(setups=[]))
 
     def analyst_should_not_be_constructed():
         raise AssertionError("DeepSeekAnalyst must not be constructed when there are no setups")
@@ -92,11 +86,12 @@ def test_run_live_scan_notifies_no_setups_message_when_none_found(monkeypatch):
     assert len(notified) == 1
     url, msg = notified[0]
     assert url == "https://discord.example/webhook"
-    assert "EUR/USD" in msg
+    for instrument in live_scan.INSTRUMENTS:
+        assert f"{instrument.symbol} — no setups" in msg
 
 
 def test_run_live_scan_grades_and_notifies_for_each_setup(monkeypatch):
-    monkeypatch.setattr(live_scan, "TwelveDataClient", lambda: _FakeClient([], []))
+    monkeypatch.setattr(live_scan, "TwelveDataClient", _empty_client)
 
     setups = [_make_setup(Direction.LONG), _make_setup(Direction.SHORT)]
     monkeypatch.setattr(live_scan, "run_backtest", lambda *a, **k: SimpleNamespace(setups=setups))
@@ -135,24 +130,31 @@ def test_run_live_scan_grades_and_notifies_for_each_setup(monkeypatch):
 
     live_scan.run_live_scan("https://discord.example/webhook")
 
-    assert len(notified) == 2
-    assert all("Grade: **A**" in msg for msg in notified)
-    assert any("LONG" in msg for msg in notified)
-    assert any("SHORT" in msg for msg in notified)
+    # 2 setups returned for each of the 2 configured instruments, plus one summary message.
+    setup_messages = [msg for msg in notified if "Grade: **A**" in msg]
+    assert len(setup_messages) == 4
+    assert any("LONG" in msg for msg in setup_messages)
+    assert any("SHORT" in msg for msg in setup_messages)
+
+    summary_messages = [msg for msg in notified if msg.startswith("**Liquidex live scan summary**")]
+    assert len(summary_messages) == 1
+    for instrument in live_scan.INSTRUMENTS:
+        assert f"{instrument.symbol} — 2 setups" in summary_messages[0]
 
     # _make_setup's swept_at (2026-01-01 00:00 UTC) is 2025-12-31 19:00 EST -- inside the
-    # Asian Range killzone (18:00-21:00) -- so both calls should carry that real context,
-    # not None, proving the killzone/symbol grounding actually reaches the Analyst.
-    assert len(grade_calls) == 2
-    for _direction, symbol, killzone_session in grade_calls:
-        assert symbol == "EUR/USD"
+    # Asian Range killzone (18:00-21:00) -- so every call should carry that real context, not
+    # None, proving the killzone/symbol grounding actually reaches the Analyst per instrument.
+    assert len(grade_calls) == 4
+    called_symbols = {symbol for _direction, symbol, _session in grade_calls}
+    assert called_symbols == {instrument.symbol for instrument in live_scan.INSTRUMENTS}
+    for _direction, _symbol, killzone_session in grade_calls:
         assert killzone_session == "ASIAN_RANGE"
 
 
 def test_run_live_scan_reports_one_setup_failure_without_dropping_the_rest(monkeypatch):
     """One setup's grading failure must not silently drop every subsequent setup found
     in the same run -- each is graded/notified independently."""
-    monkeypatch.setattr(live_scan, "TwelveDataClient", lambda: _FakeClient([], []))
+    monkeypatch.setattr(live_scan, "TwelveDataClient", _empty_client)
 
     setups = [_make_setup(Direction.LONG), _make_setup(Direction.SHORT)]
     monkeypatch.setattr(live_scan, "run_backtest", lambda *a, **k: SimpleNamespace(setups=setups))
@@ -171,13 +173,15 @@ def test_run_live_scan_reports_one_setup_failure_without_dropping_the_rest(monke
         rationale="test rationale",
     )
 
-    class FlakyAnalyst:
-        def __init__(self) -> None:
-            self._calls = 0
+    calls = {"count": 0}
 
+    class FlakyAnalyst:
+        # Call count is shared across instrument scans (module-level dict, not per-instance)
+        # so exactly one grade() call fails across the whole run, isolating the assertion to
+        # "does one setup's failure drop the rest" rather than per-instrument analyst reuse.
         def grade(self, setup, *, symbol=None, killzone_session=None):
-            self._calls += 1
-            if self._calls == 1:
+            calls["count"] += 1
+            if calls["count"] == 1:
                 raise RuntimeError("DeepSeek unavailable")
             return fixed_grading
 
@@ -188,10 +192,43 @@ def test_run_live_scan_reports_one_setup_failure_without_dropping_the_rest(monke
 
     live_scan.run_live_scan("https://discord.example/webhook")
 
-    assert len(notified) == 2
-    assert "live_scan setup" in notified[0]
-    assert "DeepSeek unavailable" in notified[0]
-    assert "Grade: **A**" in notified[1]
+    error_messages = [msg for msg in notified if "DeepSeek unavailable" in msg]
+    assert len(error_messages) == 1
+    assert "live_scan EUR/USD" in error_messages[0]
+
+    setup_messages = [msg for msg in notified if "Grade: **A**" in msg]
+    assert len(setup_messages) == 3
+
+    summary_messages = [msg for msg in notified if msg.startswith("**Liquidex live scan summary**")]
+    assert len(summary_messages) == 1
+
+
+def test_run_live_scan_reports_one_instrument_failure_without_dropping_the_rest(monkeypatch):
+    """One instrument's fetch/backtest failure must not prevent the other instrument(s)
+    from being scanned and reported in the same run."""
+
+    class _FailingClient:
+        def fetch_series(self, symbol, interval, outputsize=30, timezone=None):
+            if symbol == "EUR/USD":
+                raise RuntimeError("Twelve Data unavailable")
+            return []
+
+    monkeypatch.setattr(live_scan, "TwelveDataClient", _FailingClient)
+    monkeypatch.setattr(live_scan, "run_backtest", lambda *a, **k: SimpleNamespace(setups=[]))
+
+    notified = []
+    monkeypatch.setattr(live_scan, "notify_discord", lambda url, msg: notified.append(msg))
+
+    live_scan.run_live_scan("https://discord.example/webhook")
+
+    error_messages = [msg for msg in notified if "Twelve Data unavailable" in msg]
+    assert len(error_messages) == 1
+    assert "live_scan EUR/USD" in error_messages[0]
+
+    summary_messages = [msg for msg in notified if msg.startswith("**Liquidex live scan summary**")]
+    assert len(summary_messages) == 1
+    assert "EUR/USD" not in summary_messages[0]
+    assert "XAU/USD — no setups" in summary_messages[0]
 
 
 def test_main_returns_1_when_webhook_url_missing(monkeypatch):

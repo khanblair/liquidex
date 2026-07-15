@@ -10,12 +10,25 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from liquidex.grading.analyst import SetupGrading
 from liquidex.models import CandidateSetup
 
 Poster = Callable[[str, bytes], None]
+
+
+@dataclass(frozen=True)
+class InstrumentScanResult:
+    """One instrument's outcome for a single live-scan run -- symbol plus every setup found,
+    paired with its grade (``None`` if grading failed or was never attempted). Lives here
+    rather than in ``live_scan.py`` so ``format_scan_summary_message`` doesn't need a
+    circular import back into the module that already imports this one.
+    """
+
+    symbol: str
+    graded_setups: Sequence[tuple[CandidateSetup, SetupGrading | None]]
 
 
 class DiscordNotifyError(RuntimeError):
@@ -64,8 +77,25 @@ def format_setup_message(setup: CandidateSetup, grading: SetupGrading | None) ->
     return "\n".join(lines)
 
 
-def format_no_setups_message(symbol: str) -> str:
-    return f"Liquidex live scan: no CRT setups found for {symbol} this run."
+def format_scan_summary_message(results: Sequence[InstrumentScanResult]) -> str:
+    """One comparison line per instrument, always sent at the end of a run -- so a fully
+    quiet run still confirms every configured instrument was actually checked, and a run
+    with setups shows at a glance which instrument(s) produced them.
+    """
+    lines = ["**Liquidex live scan summary**"]
+    for result in results:
+        if not result.graded_setups:
+            lines.append(f"• {result.symbol} — no setups")
+            continue
+
+        count = len(result.graded_setups)
+        noun = "setup" if count == 1 else "setups"
+        details = ", ".join(
+            f"{setup.direction.value.upper()} (Grade {grading.grade if grading else 'ungraded'})"
+            for setup, grading in result.graded_setups
+        )
+        lines.append(f"• {result.symbol} — {count} {noun} ({details})")
+    return "\n".join(lines)
 
 
 def format_error_message(context: str, error: BaseException) -> str:

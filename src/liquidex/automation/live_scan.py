@@ -1,42 +1,58 @@
-"""Unattended entrypoint: real EUR/USD candles -> CRT detection -> DeepSeek grade -> Discord.
+"""Unattended entrypoint: real market candles -> CRT detection -> DeepSeek grade -> Discord.
 
-Invoked by ``.github/workflows/live_scan.yml`` on a schedule with no human present. Per the
-"detect + grade + notify only" scope chosen for this first pass, this pipeline holds no
-state between runs: it re-scans the same rolling candle window every time and does not track
-which setups were already reported. A setup that's still inside the fetch window across two
-consecutive runs will be notified again -- deduplication would need a persisted store (the
-"also simulate paper trading" scope that was explicitly deferred), so it's a known and
-accepted limitation of this simpler design, not an oversight.
+Invoked by ``.github/workflows/live_scan.yml`` on a schedule with no human present. Scans
+every instrument in ``INSTRUMENTS`` sequentially in the same run (a handful of Twelve Data
+calls per instrument, well inside free-tier limits) and posts one comparison summary at the
+end alongside each individual setup's detail message. Per the "detect + grade + notify only"
+scope chosen for this first pass, this pipeline holds no state between runs: it re-scans the
+same rolling candle window every time and does not track which setups were already reported.
+A setup that's still inside the fetch window across two consecutive runs will be notified
+again -- deduplication would need a persisted store (the "also simulate paper trading" scope
+that was explicitly deferred), so it's a known and accepted limitation of this simpler
+design, not an oversight.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+from dataclasses import dataclass
 from datetime import timedelta
 
 from liquidex.automation.discord_notify import (
+    InstrumentScanResult,
     format_error_message,
-    format_no_setups_message,
+    format_scan_summary_message,
     format_setup_message,
     notify_discord,
 )
 from liquidex.backtest.engine import run_backtest
-from liquidex.grading.analyst import DeepSeekAnalyst
+from liquidex.grading.analyst import DeepSeekAnalyst, SetupGrading
 from liquidex.killzones import determine_session, is_in_any_killzone, to_new_york_time
 from liquidex.marketdata.twelvedata import TwelveDataClient
-from liquidex.models import Candle
+from liquidex.models import CandidateSetup, Candle
 
-SYMBOL = "EUR/USD"
 HTF_INTERVAL = "1h"
 LTF_INTERVAL = "15min"
 HTF_OUTPUTSIZE = 60
 LTF_OUTPUTSIZE = 200
 LTF_HORIZON = timedelta(hours=4)
-STOP_BUFFER = 0.0003
-"""3 pips on a 4/5-decimal FX pair -- the guide's Section 7.1 upper bound for the sweep-wick
-stop buffer. A parameter, not a claim; tune per instrument if this scanner is ever pointed at
-something other than EUR/USD."""
+
+
+@dataclass(frozen=True)
+class InstrumentConfig:
+    symbol: str
+    stop_buffer: float
+    """Sweep-wick stop buffer in the instrument's own price units (guide Section 7.1). FX's
+    3-pip buffer is far too tight for Gold's much larger price scale and the "deep, violent
+    sweep wicks" Section 9.5 calls out -- hence a per-instrument value rather than one shared
+    constant."""
+
+
+INSTRUMENTS = [
+    InstrumentConfig(symbol="EUR/USD", stop_buffer=0.0003),
+    InstrumentConfig(symbol="XAU/USD", stop_buffer=2.0),
+]
 
 
 def _real_killzone_oracle(candle: Candle) -> bool:
@@ -55,42 +71,62 @@ def _safe_notify(webhook_url: str, content: str) -> None:
         print(f"Failed to post Discord notification: {exc}", file=sys.stderr)
 
 
-def run_live_scan(webhook_url: str) -> None:
-    client = TwelveDataClient()
+def _scan_instrument(
+    client: TwelveDataClient, instrument: InstrumentConfig, webhook_url: str
+) -> InstrumentScanResult:
     htf_candles = client.fetch_series(
-        SYMBOL, HTF_INTERVAL, outputsize=HTF_OUTPUTSIZE, timezone="UTC"
+        instrument.symbol, HTF_INTERVAL, outputsize=HTF_OUTPUTSIZE, timezone="UTC"
     )
     ltf_candles = client.fetch_series(
-        SYMBOL, LTF_INTERVAL, outputsize=LTF_OUTPUTSIZE, timezone="UTC"
+        instrument.symbol, LTF_INTERVAL, outputsize=LTF_OUTPUTSIZE, timezone="UTC"
     )
 
     result = run_backtest(
         htf_candles,
         ltf_candles,
-        stop_buffer=STOP_BUFFER,
+        stop_buffer=instrument.stop_buffer,
         ltf_horizon=LTF_HORIZON,
         killzone_oracle=_real_killzone_oracle,
     )
 
     if not result.setups:
-        notify_discord(webhook_url, format_no_setups_message(SYMBOL))
-        return
+        return InstrumentScanResult(symbol=instrument.symbol, graded_setups=[])
 
     analyst = DeepSeekAnalyst()
+    graded_setups: list[tuple[CandidateSetup, SetupGrading | None]] = []
     for setup in result.setups:
+        grading: SetupGrading | None = None
         try:
             ny_time = to_new_york_time(setup.sweep.swept_at)
             session = determine_session(ny_time)
             grading = analyst.grade(
                 setup,
-                symbol=SYMBOL,
+                symbol=instrument.symbol,
                 killzone_session=session.name if session is not None else None,
             )
             notify_discord(webhook_url, format_setup_message(setup, grading))
         except Exception as exc:
             # One setup's grading/notification failure must not silently drop every
             # subsequent setup found in this same run -- each is reported independently.
-            _safe_notify(webhook_url, format_error_message("live_scan setup", exc))
+            _safe_notify(webhook_url, format_error_message(f"live_scan {instrument.symbol}", exc))
+        graded_setups.append((setup, grading))
+
+    return InstrumentScanResult(symbol=instrument.symbol, graded_setups=graded_setups)
+
+
+def run_live_scan(webhook_url: str) -> None:
+    client = TwelveDataClient()
+    results: list[InstrumentScanResult] = []
+    for instrument in INSTRUMENTS:
+        try:
+            results.append(_scan_instrument(client, instrument, webhook_url))
+        except Exception as exc:
+            # One instrument's fetch/backtest failure must not prevent the other
+            # instrument(s) from being scanned and reported in the same run.
+            _safe_notify(webhook_url, format_error_message(f"live_scan {instrument.symbol}", exc))
+
+    if results:
+        notify_discord(webhook_url, format_scan_summary_message(results))
 
 
 def main() -> int:
