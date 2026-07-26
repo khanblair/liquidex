@@ -35,6 +35,28 @@ KillzoneOracle = Callable[[Candle], bool]
 _DEFAULT_LTF_HORIZON = timedelta(hours=1)
 
 
+def _infer_htf_candle_duration(htf_candles: Sequence[Candle]) -> timedelta:
+    """The nominal spacing between consecutive HTF candles.
+
+    Used to anchor the LTF window strictly *after* the sweep candle's own span, rather than
+    at its ``open_time`` -- ``sweep.extreme`` is, by definition, the wick of that very HTF
+    candle, so an LTF window starting at its open feeds in that candle's own LTF sub-candles,
+    one of which necessarily touches the extreme it created. That trips I-3 (a "retest of the
+    sweep extreme") almost immediately, before any genuine post-sweep price action is ever
+    evaluated -- see ``Backtester``'s class docstring.
+
+    Uses the minimum consecutive delta rather than e.g. the first pair, since weekend/holiday
+    gaps in real market data are always *larger* than the regular interval, never smaller, so
+    the minimum reliably recovers the true candle interval even if a gap happens to fall right
+    at the start of the series.
+    """
+    deltas = [
+        b.open_time - a.open_time for a, b in zip(htf_candles, htf_candles[1:], strict=False)
+    ]
+    positive = [d for d in deltas if d > timedelta(0)]
+    return min(positive) if positive else timedelta(0)
+
+
 def default_killzone_oracle() -> KillzoneOracle:
     """Permissive default for I-4 (guide Section 6): treats every candle as inside an
     authorized killzone, preserving existing behavior for callers that don't supply one.
@@ -103,11 +125,21 @@ class Backtester:
     """Replays one HTF/LTF candle stream pair through a single ``CRTEngine`` instance.
 
     LTF windowing: once the engine reaches ``TRAP_CONFIRMED`` for a given sweep, every LTF
-    candle with ``open_time`` in ``[sweep.swept_at, sweep.swept_at + ltf_horizon)`` is fed to
+    candle with ``open_time`` in ``[window_start, window_start + ltf_horizon)`` is fed to
     ``on_ltf_candle`` in order (using ``swing_oracle``/ATR recomputed at each step) until the
-    shift confirms, I-3 voids it, or the window is exhausted. Choosing the sweep candle as the
-    window anchor (rather than the later trap-confirmation candle) matches the doc's own
-    phrasing ("all LTF candles with open_time between the sweep candle and some horizon").
+    shift confirms, I-3 voids it, or the window is exhausted -- where ``window_start`` is
+    ``sweep.swept_at`` plus one inferred HTF-candle duration (see
+    ``_infer_htf_candle_duration``), NOT ``sweep.swept_at`` itself.
+
+    This one-candle offset matters: ``sweep.extreme`` is, by definition, the wick of the HTF
+    sweep candle. An LTF window starting at that candle's own ``open_time`` would feed in the
+    LTF sub-candles that make up that very HTF candle -- one of which necessarily touches the
+    extreme it created -- tripping I-3 (a "retest of the sweep extreme") almost immediately,
+    before any genuine post-sweep price action is ever evaluated. Confirmed empirically: on
+    ~7.5 weeks of real EUR/USD and Gold M15/H1 data, this voided 70 of 74 trap-confirmed
+    sweeps within the sweep candle's own first few LTF sub-candles, and produced zero setups
+    end to end. Skipping the sweep candle's own span before I-3 starts checking for retests
+    fixed both.
     """
 
     def __init__(
@@ -145,6 +177,7 @@ class Backtester:
         setups: list[CandidateSetup] = []
         htf_history: list[Candle] = []
         last_ltf_pass_for: datetime | None = None
+        htf_candle_duration = _infer_htf_candle_duration(htf_candles)
 
         for candle in htf_candles:
             has_poi_tap = self._poi_oracle(candle, htf_history)
@@ -158,7 +191,8 @@ class Backtester:
                 and sweep.swept_at != last_ltf_pass_for
             ):
                 last_ltf_pass_for = sweep.swept_at
-                setup = self._run_ltf_window(sweep.swept_at, sweep.direction, ltf_candles)
+                window_start = sweep.swept_at + htf_candle_duration
+                setup = self._run_ltf_window(window_start, sweep.direction, ltf_candles)
                 if setup is not None:
                     setups.append(setup)
 

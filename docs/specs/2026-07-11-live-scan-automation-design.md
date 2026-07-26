@@ -73,6 +73,37 @@ gate, and 0/9 passed the FVG gate. Adding Gold diversifies *when* a qualifying s
 appear (two markets instead of one), but the FVG requirement is a property of the rule
 itself, not of EUR/USD specifically — it will not by itself guarantee visible setups.
 
+## Root-cause fix: zero setups ever found (2026-07-26)
+
+After weeks of live runs found zero setups on both instruments, the earlier "Multi-instrument
+scanning" note above concluded the FVG gate was the sole bottleneck. That was wrong, or at
+least incomplete — the guide itself states 0-2 valid setups/day is the expected baseline
+(Section 12), and literal zero across 7.5+ weeks on two instruments was not consistent with
+that, even accounting for this engine being a single-reference sequential state machine
+rather than a discretionary trader tracking multiple concurrent POIs.
+
+Root cause, found by instrumenting every state transition against ~7.5 weeks of real
+EUR/USD and Gold H1/M15 history: `Backtester._run_ltf_window` anchored the LTF window at
+`sweep.swept_at` — the sweep candle's own `open_time`. But `sweep.extreme` is, by definition,
+the wick of that very HTF candle. An LTF window starting at its open feeds in the LTF
+sub-candles that make up that HTF candle itself — one of which necessarily touches the
+extreme it created — tripping I-3 ("price re-tests the sweep-wick extreme") almost
+immediately, before any genuine post-sweep price action was ever evaluated. Measured: 70 of
+74 trap-confirmed sweeps were voided within the sweep candle's own first four LTF
+sub-candles (its own HTF-candle span), and `detect_structure_shift` returned non-`None` zero
+times across the entire dataset. An unconditional scan of the same M15 data found a
+qualifying 3-candle FVG on ~16% of random windows — confirming the FVG gate itself was never
+the bottleneck; the upstream window anchor was starving it of real candidates entirely.
+
+Fix: `Backtester.run` now infers the HTF candles' own nominal spacing
+(`_infer_htf_candle_duration`, the minimum consecutive delta — robust to weekend/holiday gaps
+since those are always larger, never smaller) and starts each LTF window one HTF-candle
+duration after `sweep.swept_at`, skipping the sweep candle's own span before I-3 starts
+checking for retests. No caller (live scanner, paper trading, backtests) needed to change —
+the duration is inferred from the data already passed in. Verified on the same ~7.5-week
+real-data window: EUR/USD went from 0 to 8 setups, Gold from 0 to 3, both well within the
+guide's expected order of magnitude for a single-reference sequential engine over that span.
+
 ## Credential handling
 
 Per this assistant's operating rules, API keys and webhook URLs are never entered into any

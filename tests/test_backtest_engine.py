@@ -219,6 +219,56 @@ def test_run_backtest_recovers_after_an_expired_ltf_window(make_candle):
     assert result.setups[0].direction is Direction.LONG
 
 
+def test_run_backtest_does_not_void_i3_on_the_sweep_candles_own_ltf_subcandles(make_candle):
+    """Root-cause regression for the "zero setups ever, on real market data" bug.
+
+    ``sweep.extreme`` is, by definition, the wick of the HTF sweep candle itself. If the LTF
+    window is anchored AT the sweep candle's own ``open_time``, the LTF sub-candles that make
+    up that very HTF candle get fed into I-3's retest check -- and since one of them
+    necessarily touches the extreme it created, I-3 fires almost immediately, voiding the
+    setup before any genuine post-sweep price action is ever evaluated. This reproduces that
+    exact shape: an LTF candle at minute 121 (inside the sweep's own [120, 150) HTF span)
+    touches the sweep extreme (97), while a clean, valid bullish MSS + FVG sequence exists
+    entirely *after* the sweep candle's span (minutes 151-157, reusing the proven-working
+    shape from ``generate_synthetic_series``'s bullish leg). The window must start after the
+    sweep candle's own span elapses, so the minute-121 candle is never even considered.
+    """
+    htf_candles = [
+        make_candle(100, 101, 99, 100.5, minutes=0),
+        make_candle(100.5, 101.5, 99.5, 100.8, minutes=30),
+        make_candle(100.8, 101.8, 99.8, 101.0, minutes=60),
+        make_candle(101.0, 110.0, 100.0, 108.0, minutes=90),  # reference range
+        make_candle(100, 101, 97, 99.5, minutes=120),  # sweep of the low, extreme=97
+        make_candle(99.5, 102, 98.5, 101.5, minutes=150),  # closes back inside -> TRAP_CONFIRMED
+    ]
+    ltf_candles = [
+        # Inside the sweep candle's own [120, 150) HTF span -- touches the sweep extreme.
+        # Real M15 data always includes a candle like this, since it's what created the
+        # extreme in the first place.
+        make_candle(99.5, 99.8, 96.5, 97.5, minutes=121),
+        # After the sweep candle's span: a clean, valid bullish MSS + FVG (proven shape).
+        make_candle(100, 100.3, 99.8, 100.1, minutes=151),
+        make_candle(100.1, 100.4, 99.9, 100.2, minutes=152),
+        make_candle(100.2, 100.5, 100.0, 100.3, minutes=153),
+        make_candle(100.3, 100.6, 100.0, 100.4, minutes=154),
+        make_candle(100, 100.5, 99.5, 100.2, minutes=155),
+        make_candle(100.2, 103.2, 100.0, 103.0, minutes=156),  # displacement, body 2.8
+        make_candle(103.0, 103.5, 101.5, 103.2, minutes=157),
+    ]
+
+    result = run_backtest(
+        htf_candles,
+        ltf_candles,
+        engine_kwargs={"atr_period": 3},
+        ltf_atr_period=3,
+        ltf_horizon=timedelta(hours=1),
+        stop_buffer=0.5,
+    )
+
+    assert len(result.setups) == 1
+    assert result.setups[0].direction is Direction.LONG
+
+
 def test_run_backtest_returns_empty_when_no_poi_taps():
     htf_candles, ltf_candles = generate_synthetic_series()
 
