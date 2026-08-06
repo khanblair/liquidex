@@ -104,6 +104,25 @@ the duration is inferred from the data already passed in. Verified on the same ~
 real-data window: EUR/USD went from 0 to 8 setups, Gold from 0 to 3, both well within the
 guide's expected order of magnitude for a single-reference sequential engine over that span.
 
+## Bug fix: TP1 could land behind entry (2026-08-06)
+
+After the window-anchor fix started producing real live setups, a user manually checking one
+found its stop and take-profit "conflicting." Root cause: `risk.compute_stop_and_targets`
+sets TP1 to `reference.equilibrium` — a price fixed the moment the HTF reference candle
+formed — while `entry.calculate_entry_zone` computes entry from the LTF structure-shift's FVG,
+confirmed much later. Nothing cross-checked the two: if price ran past equilibrium during the
+gap between reference formation and LTF shift confirmation (as happened on a real 2026-07-27
+EUR/USD setup: entry 1.13985 vs. TP1 1.13847), the resulting "take profit" sat behind the
+entry — an order no trader could place, since it's already a loss relative to entry.
+
+Fix: `CRTEngine.build_candidate_setup` now checks TP1 is still ahead of the computed entry
+(above for LONG, below for SHORT) before returning a setup, voiding as `"TP1_BEHIND_ENTRY"`
+otherwise (not one of the guide's I-1..I-4 — this is a level-consistency check on this
+module's own output, not a guide-defined invalidation rule). Verified against real data: the
+one affected EUR/USD setup (2026-07-27) is now correctly voided; the two other live setups
+from the same window (2026-07-29, 2026-08-02), where TP1 was already correctly ahead of
+entry, are unaffected.
+
 ## Credential handling
 
 Per this assistant's operating rules, API keys and webhook URLs are never entered into any

@@ -179,3 +179,42 @@ def test_i4_outside_killzone_voids_and_resets(make_candle):
     assert engine.last_void_reason == "I-4"
     assert engine.state is EngineState.RANGE_INIT
     assert engine.reference is None
+
+
+def test_tp1_behind_entry_voids_setup(make_candle):
+    """TP1 is the reference range's equilibrium (fixed when the HTF reference candle formed),
+    but entry is the LTF FVG midpoint computed much later. If price has already run past
+    equilibrium by the time the LTF shift confirms, TP1 sits behind entry -- an order no
+    trader could sensibly place. Reproduces a real live-scan setup (2026-07-27 EUR/USD:
+    entry 1.13985 vs. TP1/equilibrium 1.13847, TP1 below entry on a LONG)."""
+    engine = CRTEngine(atr_period=3)
+    _seed_reference(engine, make_candle)  # reference: high=110, low=100, eq=105
+    engine.on_htf_candle(make_candle(100, 101, 97, 99.5, minutes=4), has_poi_tap=True)
+    engine.on_htf_candle(make_candle(99.5, 102, 98.5, 101.5, minutes=5), has_poi_tap=True)
+    assert engine.state is EngineState.TRAP_CONFIRMED
+
+    # Displacement leg overshoots past equilibrium (105) before the LTF shift confirms --
+    # the FVG 0.5 entry lands at 107, above the reference's own equilibrium.
+    engine.on_ltf_candle(make_candle(100, 106, 99.5, 100.2, minutes=6), swing_level=101, atr=2)
+    engine.on_ltf_candle(make_candle(100.2, 110, 100.0, 109, minutes=7), swing_level=101, atr=2)
+    engine.on_ltf_candle(make_candle(109, 109.5, 108, 109.2, minutes=8), swing_level=101, atr=2)
+    assert engine.state is EngineState.LTF_SHIFT_CONFIRMED
+
+    setup = engine.build_candidate_setup(stop_buffer=0.5)
+
+    assert setup is None
+    assert engine.last_void_reason == "TP1_BEHIND_ENTRY"
+    assert engine.state is EngineState.RANGE_INIT
+    assert engine.reference is None
+
+
+def test_tp1_ahead_of_entry_still_builds_setup(make_candle):
+    """Sanity check the other direction: when TP1 is correctly ahead of entry (the common
+    case), the new guard must not false-positive and void a valid setup."""
+    engine = CRTEngine(atr_period=3)
+    _reach_ltf_shift_confirmed(engine, make_candle)  # entry=101.0, TP1=105 (eq), ahead of entry
+
+    setup = engine.build_candidate_setup(stop_buffer=0.5)
+
+    assert setup is not None
+    assert setup.levels.take_profit_1 == 105

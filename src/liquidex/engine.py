@@ -15,6 +15,7 @@ from liquidex.ltf_structure import detect_structure_shift, retested_sweep_extrem
 from liquidex.models import (
     CandidateSetup,
     Candle,
+    Direction,
     EngineState,
     ReferenceRange,
     StructureShift,
@@ -133,6 +134,11 @@ class CRTEngine:
         that don't care about session timing see unchanged behavior; pass the real result of
         ``killzones.is_in_any_killzone(killzones.to_new_york_time(...))`` to enforce it.
         Returns ``None`` (voided as ``"I-4"``, see ``last_void_reason``) when ``False``.
+
+        Also returns ``None`` (voided as ``"TP1_BEHIND_ENTRY"``) when TP1 (the reference
+        range's equilibrium) is no longer ahead of the computed entry price -- price can run
+        past equilibrium between the HTF reference forming and the LTF shift confirming, which
+        would otherwise hand back a "take profit" that is actually behind the entry.
         """
         if self.state is not EngineState.LTF_SHIFT_CONFIRMED:
             raise RuntimeError("build_candidate_setup called before LTF shift confirmed")
@@ -154,6 +160,23 @@ class CRTEngine:
         levels = compute_stop_and_targets(
             self.sweep.direction, self.sweep, self.reference, stop_buffer
         )
+
+        # TP1 is the reference range's equilibrium, fixed when the HTF reference candle
+        # formed -- but entry is the LTF FVG midpoint, computed much later from a swing that
+        # can have run well past that equilibrium by the time the LTF shift confirms. If so,
+        # TP1 sits behind entry: an order no trader could sensibly place (confirmed against a
+        # real live-scan setup where this happened). Not one of the guide's I-1..I-4 rules --
+        # those are enforced elsewhere -- this is a level-consistency check on this module's
+        # own output.
+        tp1_ahead_of_entry = (
+            levels.take_profit_1 > entry.price
+            if self.sweep.direction is Direction.LONG
+            else levels.take_profit_1 < entry.price
+        )
+        if not tp1_ahead_of_entry:
+            self._void("TP1_BEHIND_ENTRY")
+            return None
+
         setup = CandidateSetup(
             direction=self.sweep.direction,
             reference=self.reference,
