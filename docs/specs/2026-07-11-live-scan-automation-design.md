@@ -123,6 +123,21 @@ one affected EUR/USD setup (2026-07-27) is now correctly voided; the two other l
 from the same window (2026-07-29, 2026-08-02), where TP1 was already correctly ahead of
 entry, are unaffected.
 
+## Setup messages show $ P&L per outcome (2026-08-06)
+
+Following the TP1 fix above, a request to "guarantee" a win rate and size for
+account-doubling was declined — no real trading system can guarantee a win rate, and sizing
+for a double-or-nothing outcome is gambling, not risk management (see the README's position
+on this if that reasoning needs to be re-derived). What *is* legitimate and now shipped:
+`risk.project_pnl_range` computes the dollar P&L at stop/TP1/TP2 for a given account size,
+sized across the setup's graded Tier's min-max risk-per-trade range (Section 7.3) — e.g. "SL
+-$0.50 to -$1.00 | TP1 +$0.15 to +$0.31". This is pure position-sizing arithmetic (the same
+R-multiple math `paper_trading/outcome.py` already uses), not a probability or a forecast —
+`format_setup_message` labels it explicitly as "what each outcome is worth if it happens, not
+a prediction of which one will," and a VOID grade gets no projection at all rather than a
+misleading one. `live_scan.ACCOUNT_SIZE_USD` (default $100) is a display assumption only —
+this project places no real orders, so there is no connected account balance to read.
+
 ## Credential handling
 
 Per this assistant's operating rules, API keys and webhook URLs are never entered into any

@@ -37,6 +37,10 @@ LTF_INTERVAL = "15min"
 HTF_OUTPUTSIZE = 60
 LTF_OUTPUTSIZE = 200
 LTF_HORIZON = timedelta(hours=4)
+ACCOUNT_SIZE_USD = 100.0
+"""Purely a display assumption for the P&L figures in each Discord setup message -- this
+project places no real orders, so there is no actual connected account to read a balance
+from. Change this constant to match your real account size."""
 
 
 @dataclass(frozen=True)
@@ -104,7 +108,10 @@ def _scan_instrument(
                 symbol=instrument.symbol,
                 killzone_session=session.name if session is not None else None,
             )
-            notify_discord(webhook_url, format_setup_message(setup, grading))
+            notify_discord(
+                webhook_url,
+                format_setup_message(setup, grading, account_size=ACCOUNT_SIZE_USD),
+            )
         except Exception as exc:
             # One setup's grading/notification failure must not silently drop every
             # subsequent setup found in this same run -- each is reported independently.

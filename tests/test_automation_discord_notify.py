@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import urllib.request
 from datetime import datetime
@@ -120,6 +121,42 @@ def test_format_setup_message_notes_no_grade_when_ungraded():
     message = format_setup_message(_SETUP, None)
 
     assert "Grade: none" in message
+    assert "P&L" not in message
+
+
+def test_format_setup_message_includes_pnl_projection_for_graded_setup():
+    # _SETUP: entry=101, stop=96.5 (1R=4.5), tp1=105 (+0.888..R), tp2=110 (+2R).
+    # Grade A -> Tier A risk range 1-2% of the $100 account_size = $1..$2.
+    message = format_setup_message(_SETUP, _GRADING, account_size=100.0)
+
+    assert "Tier A" in message
+    assert "1-2% risk" in message
+    assert "SL -$2.00 to -$1.00" in message
+    assert "TP1 +$0.89 to +$1.78" in message
+    assert "TP2 +$2.00 to +$4.00" in message
+    assert "not a prediction" in message
+
+
+def test_format_setup_message_shows_flat_amount_when_tier_risk_has_no_range():
+    grading_b = dataclasses.replace(_GRADING, grade="B")
+
+    message = format_setup_message(_SETUP, grading_b, account_size=100.0)
+
+    assert "Tier B" in message
+    assert "0.5% risk" in message
+    assert "SL -$0.50" in message
+    assert "-$0.50 to" not in message  # collapsed to a single value, not a degenerate range
+
+
+def test_format_setup_message_skips_pnl_projection_for_void_grade():
+    grading_void = dataclasses.replace(_GRADING, grade="VOID")
+
+    message = format_setup_message(_SETUP, grading_void, account_size=100.0)
+
+    assert "Grade: **VOID**" in message
+    assert "No P&L projection" in message
+    assert "should not be traded" in message
+    assert "SL " not in message
 
 
 def test_format_scan_summary_message_reports_no_setups_per_instrument():

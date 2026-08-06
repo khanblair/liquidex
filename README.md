@@ -64,11 +64,18 @@ verify" below.
   `build_candidate_setup`, exactly like `has_poi_tap`, defaulting permissive so every other
   caller (backtests, paper trading) is unaffected unless it opts in.
 - **Notification**: `src/liquidex/automation/discord_notify.py` posts every setup found (with
-  its grade and rationale) as its own message, plus one comparison summary at the end of every
-  run listing each instrument's outcome side-by-side (e.g. "EUR/USD — no setups" /
-  "XAU/USD — 1 setup (LONG, Grade B)"), and any pipeline failure — so silence never means
-  "everything is fine," it means the scanner didn't run. One instrument's fetch/backtest
-  failure, or one setup's grading failure, does not drop the rest of the run.
+  its grade, rationale, and a dollar P&L projection at stop/TP1/TP2 — see below) as its own
+  message, plus one comparison summary at the end of every run listing each instrument's
+  outcome side-by-side (e.g. "EUR/USD — no setups" / "XAU/USD — 1 setup (LONG, Grade B)"), and
+  any pipeline failure — so silence never means "everything is fine," it means the scanner
+  didn't run. One instrument's fetch/backtest failure, or one setup's grading failure, does
+  not drop the rest of the run.
+- **P&L projection**: `risk.project_pnl_range` computes the dollar amount at stake if stop,
+  TP1, or TP2 gets hit, sized across the setup's graded Tier's min-max risk-per-trade range
+  (Section 7.3) on `live_scan.ACCOUNT_SIZE_USD` (a display assumption — no real orders are
+  placed, so there's no connected account balance). This is position-sizing arithmetic, not a
+  probability: it says what an outcome is worth, never how likely it is. A VOID grade gets no
+  projection.
 - **Schedule**: `.github/workflows/live_scan.yml`, cron `0 22,6,12,17 * * *` UTC — four times
   a day, aligned to the CRT guide's Asian Range / London Open / NY AM / NY PM killzones
   (Section 6). Also runs on-demand via `workflow_dispatch`.

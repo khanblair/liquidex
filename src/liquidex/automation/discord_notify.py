@@ -14,9 +14,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from liquidex.grading.analyst import SetupGrading
-from liquidex.models import CandidateSetup
+from liquidex.models import CandidateSetup, Tier
+from liquidex.risk import position_size_pct, project_pnl_range
 
 Poster = Callable[[str, bytes], None]
+
+_GRADE_TO_TIER = {"A": Tier.A, "B": Tier.B, "C": Tier.C}
+"""``SetupGrading.grade`` also allows ``"VOID"`` -- deliberately absent here, since a void
+grade means "don't trade this" and gets no P&L projection at all (see ``format_setup_message``)."""
 
 
 @dataclass(frozen=True)
@@ -62,7 +67,28 @@ def notify_discord(webhook_url: str, content: str, *, post: Poster | None = None
     poster(webhook_url, payload)
 
 
-def format_setup_message(setup: CandidateSetup, grading: SetupGrading | None) -> str:
+def _format_money(amount: float) -> str:
+    sign = "-" if amount < 0 else "+"
+    return f"{sign}${abs(amount):.2f}"
+
+
+def _format_money_range(range_: tuple[float, float]) -> str:
+    low, high = range_
+    if abs(low - high) < 1e-9:
+        return _format_money(low)
+    return f"{_format_money(low)} to {_format_money(high)}"
+
+
+def _format_pct_range(range_: tuple[float, float]) -> str:
+    low, high = range_
+    if abs(low - high) < 1e-9:
+        return f"{low:g}%"
+    return f"{low:g}-{high:g}%"
+
+
+def format_setup_message(
+    setup: CandidateSetup, grading: SetupGrading | None, *, account_size: float = 100.0
+) -> str:
     lines = [
         f"**New CRT setup detected — {setup.direction.value.upper()}**",
         f"Entry ({setup.entry.method}): `{setup.entry.price}`",
@@ -72,6 +98,27 @@ def format_setup_message(setup: CandidateSetup, grading: SetupGrading | None) ->
     if grading is not None:
         lines.append(f"Grade: **{grading.grade}** (confluence {grading.confluence_score}/100)")
         lines.append(f"Rationale: {grading.rationale}")
+
+        tier = _GRADE_TO_TIER.get(grading.grade)
+        if tier is not None:
+            risk_pct = position_size_pct(tier)
+            pnl = project_pnl_range(
+                setup.direction, setup.entry.price, setup.levels, tier, account_size
+            )
+            lines.append(
+                f"P&L on ${account_size:.0f} @ Tier {tier.value} sizing "
+                f"({_format_pct_range(risk_pct)} risk): "
+                f"SL {_format_money_range(pnl['stop_loss'])}  |  "
+                f"TP1 {_format_money_range(pnl['take_profit_1'])}  |  "
+                f"TP2 {_format_money_range(pnl['take_profit_2'])}"
+            )
+            lines.append(
+                "_This is what each outcome is worth if it happens — not a prediction of "
+                "which one will. See the guide's Section 11: no conclusions below a 100-trade "
+                "sample._"
+            )
+        else:
+            lines.append("No P&L projection: grade is VOID — this setup should not be traded.")
     else:
         lines.append("Grade: none (no Analyst configured for this run)")
     return "\n".join(lines)
