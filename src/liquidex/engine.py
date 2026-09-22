@@ -53,6 +53,9 @@ class CRTEngine:
 
     def on_htf_candle(self, candle: Candle, *, has_poi_tap: bool) -> None:
         self._htf_history.append(candle)
+        # Only ever used for the trailing ATR window below -- keep it bounded rather than
+        # growing for the engine's whole lifetime (a long backtest calls this many times).
+        del self._htf_history[: -(self._atr_period + 1)]
 
         if self.reference is None:
             if len(self._htf_history) < self._atr_period + 1:

@@ -2,8 +2,14 @@ name: Live Scan
 
 on:
   schedule:
-    # Aligned to the CRT guide's four killzones (Section 6), in UTC/GMT:
-    # 22:00 Asian range open, 06:00 London open, 12:00 NY AM, 17:00 NY PM.
+    # Roughly spread across the CRT guide's four killzones (Section 6). GitHub Actions cron
+    # is fixed UTC year-round and does NOT shift for US DST, so this only lines up exactly
+    # with each killzone's *open* (22:00 Asian range, 06:00 London, 12:00 NY AM, 17:00 NY PM)
+    # during EDT (~Mar-Nov); during EST it lands about an hour off each one. That's harmless
+    # here -- each run fetches a rolling ~60h HTF / ~50h LTF window (see live_scan.py's
+    # HTF_OUTPUTSIZE/LTF_OUTPUTSIZE) that fully covers every killzone between runs regardless
+    # of exact trigger time, and I-4 gates on the setup's own historical timestamp
+    # (killzones.is_in_any_killzone), not on when the scan happened to run.
     - cron: "0 22,6,12,17 * * *"
   workflow_dispatch: {}
 

@@ -18,6 +18,7 @@ simple, explicitly-labelled-as-approximate default implementations.
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
@@ -242,12 +243,20 @@ class Backtester:
         rather than a ``0.0`` placeholder -- a ``0.0`` ATR trivially passes
         ``detect_structure_shift``'s displacement-quality check (any nonzero body clears
         it), silently disabling the gate instead of withholding the setup until real
-        history accumulates. ``detect_structure_shift`` withholds on ``None`` itself."""
+        history accumulates. ``detect_structure_shift`` withholds on ``None`` itself.
+
+        ``ltf_candles`` is the caller's full LTF stream for the whole backtest (ascending by
+        ``open_time``, same precondition every other candle source in this codebase already
+        guarantees -- see ``load_candles_csv``/``TwelveDataClient.fetch_series``), not just
+        the current window, so a linear re-filter of the whole thing on every LTF candle
+        processed would cost O(total LTF candles) per call. ``bisect`` finds the same
+        trailing slice in O(log n) instead, relying on that ascending order.
+        """
         if self._fixed_ltf_atr is not None:
             return self._fixed_ltf_atr
 
-        trailing = [c for c in ltf_candles if c.open_time <= candle.open_time]
-        trailing = trailing[-(self._ltf_atr_period + 1) :]
+        end = bisect.bisect_right(ltf_candles, candle.open_time, key=lambda c: c.open_time)
+        trailing = ltf_candles[max(0, end - (self._ltf_atr_period + 1)) : end]
         if len(trailing) < self._ltf_atr_period + 1:
             return None
         return average_true_range(trailing, self._ltf_atr_period)
