@@ -6,6 +6,7 @@ gate") and Section 4.6 (the journal logs every setup, taken or not).
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Sequence
 from typing import Any
 
@@ -47,14 +48,18 @@ def run_paper_trading_session(
                     symbol=symbol,
                     killzone_session=session.name if session is not None else None,
                 )
-        except Exception:
+        except Exception as exc:
+            # Degrade to an ungraded entry (see the module docstring) -- but still trace it,
+            # so a real bug here isn't indistinguishable from "no Analyst configured."
+            print(f"Setup grading failed, logging ungraded: {exc}", file=sys.stderr)
             grading = None
 
         outcome = _UNTAKEN
         try:
             if approval_gate(setup, grading):
                 outcome = simulate_outcome(setup, ltf_candles)
-        except Exception:
+        except Exception as exc:
+            print(f"Outcome simulation failed, logging as untaken: {exc}", file=sys.stderr)
             outcome = _UNTAKEN
 
         entry = JournalEntry(
